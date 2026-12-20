@@ -13,8 +13,10 @@ import {
   type CoverMedium,
 } from '@bookorbit/types';
 import { randomUUID } from 'crypto';
-import { access, copyFile, cp, link, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'fs/promises';
+import { access, cp, link, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'fs/promises';
 import { basename, join } from 'path';
+
+import { copyFileWithFallback } from '../../common/utils/file-copy.utils';
 
 import {
   COVER_CUSTOM_FILE_PREFIX,
@@ -818,7 +820,7 @@ export class BookCoverStore {
     try {
       await link(source, destination);
     } catch {
-      await copyFile(source, destination);
+      await copyFileWithFallback(source, destination);
     }
   }
 

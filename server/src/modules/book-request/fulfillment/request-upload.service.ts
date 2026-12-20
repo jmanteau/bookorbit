@@ -16,12 +16,13 @@ import type {
   BookRequestUploadPlanStatus,
 } from '@bookorbit/types';
 import { randomUUID } from 'crypto';
-import { copyFile, mkdir, rename, unlink } from 'fs/promises';
+import { mkdir, rename, unlink } from 'fs/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'path';
 
 import { HARD_MAX_UPLOAD_BYTES } from '../../../common/constants/upload.constants';
 import type { RequestUser } from '../../../common/types/request-user';
 import { isUniqueViolation } from '../../../common/utils/db-error.utils';
+import { copyFileWithFallback } from '../../../common/utils/file-copy.utils';
 import { sanitizeLogValue } from '../../../common/utils/log-sanitize.utils';
 import type { BookRequestDownloadRow, BookRequestRow, BookRequestUploadFileRow } from '../../../db/schema';
 import { AppSettingsService } from '../../app-settings/app-settings.service';
@@ -348,7 +349,7 @@ async function moveFile(from: string, to: string): Promise<void> {
     await rename(from, to);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EXDEV') throw error;
-    await copyFile(from, to);
+    await copyFileWithFallback(from, to);
     await unlink(from).catch(() => undefined);
   }
 }
