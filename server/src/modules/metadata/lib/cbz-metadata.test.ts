@@ -2,12 +2,18 @@ vi.mock('fs/promises');
 vi.mock('node-unrar-js');
 vi.mock('../../../common/sevenzip');
 
-import { open, readFile } from 'fs/promises';
-import { getSevenZip } from '../../../common/sevenzip';
-import { extractCb7Metadata, extractCbzMetadata } from './cbz-metadata';
+import { lstat, mkdtemp, open, readFile, rm } from 'fs/promises';
+import { createExtractorFromFile } from 'node-unrar-js';
+import { createSevenZipTempId, getSevenZip } from '../../../common/sevenzip';
+import { extractCb7Metadata, extractCbrMetadata, extractCbzMetadata } from './cbz-metadata';
 
+const mockLstat = lstat as MockedFunction<typeof lstat>;
+const mockMkdtemp = mkdtemp as MockedFunction<typeof mkdtemp>;
 const mockOpen = open as MockedFunction<typeof open>;
 const mockReadFile = readFile as MockedFunction<typeof readFile>;
+const mockRm = rm as MockedFunction<typeof rm>;
+const mockCreateExtractorFromFile = createExtractorFromFile as MockedFunction<typeof createExtractorFromFile>;
+const mockCreateSevenZipTempId = createSevenZipTempId as MockedFunction<typeof createSevenZipTempId>;
 const mockGetSevenZip = getSevenZip as MockedFunction<typeof getSevenZip>;
 
 // ── ZIP buffer builder ────────────────────────────────────────────────────────
@@ -524,52 +530,90 @@ describe('extractCbzMetadata', () => {
   });
 });
 
+describe('extractCbrMetadata', () => {
+  beforeEach(() => {
+    vi.resetAllMocks();
+    mockMkdtemp.mockResolvedValue('/tmp/bookorbit-cbr-meta-test');
+    mockRm.mockResolvedValue(undefined);
+    mockLstat.mockResolvedValue({ isFile: () => true, size: 64 } as any);
+    mockReadFile.mockResolvedValue(Buffer.from('<ComicInfo><Title>CBR Comic</Title></ComicInfo>') as unknown as Buffer);
+  });
+
+  it('extracts ComicInfo.xml from disk without reading the archive and cleans up temp dir', async () => {
+    const extract = vi.fn(() => ({ files: [{ fileHeader: { flags: { directory: false } } }] }));
+    mockCreateExtractorFromFile.mockResolvedValue({ extract } as any);
+
+    const result = await extractCbrMetadata('/books/book.cbr');
+
+    expect(result?.title).toBe('CBR Comic');
+    expect(mockReadFile).not.toHaveBeenCalledWith('/books/book.cbr');
+    expect(mockReadFile).toHaveBeenCalledWith('/tmp/bookorbit-cbr-meta-test/ComicInfo.xml');
+    expect(mockRm).toHaveBeenCalledWith('/tmp/bookorbit-cbr-meta-test', { recursive: true, force: true });
+  });
+
+  it('cleans up temp dir when ComicInfo.xml exceeds size cap', async () => {
+    const extract = vi.fn(() => ({ files: [{ fileHeader: { flags: { directory: false } } }] }));
+    mockCreateExtractorFromFile.mockResolvedValue({ extract } as any);
+    mockLstat.mockResolvedValue({ isFile: () => true, size: 10 * 1024 * 1024 } as any);
+
+    await expect(extractCbrMetadata('/books/book.cbr')).resolves.toBeNull();
+    expect(mockReadFile).not.toHaveBeenCalled();
+    expect(mockRm).toHaveBeenCalledWith('/tmp/bookorbit-cbr-meta-test', { recursive: true, force: true });
+  });
+});
+
 describe('extractCb7Metadata', () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    mockReadFile.mockResolvedValue(Buffer.from('7z') as unknown as Buffer);
+    mockMkdtemp.mockResolvedValue('/tmp/bookorbit-meta-test');
+    mockRm.mockResolvedValue(undefined);
+    mockCreateSevenZipTempId.mockReturnValue('meta_test');
+    mockLstat.mockResolvedValue({ isFile: () => true, size: 64 } as any);
+    mockReadFile.mockResolvedValue(Buffer.from('<ComicInfo><Title>CB7 Comic</Title></ComicInfo>') as unknown as Buffer);
   });
 
-  it('parses ComicInfo.xml and cleans up wasm VFS artifacts', async () => {
+  it('extracts ComicInfo.xml via NODEFS without buffering the archive and cleans up mounts and temp dir', async () => {
     const fsApi = {
-      open: vi.fn().mockReturnValue(1),
-      write: vi.fn(),
-      close: vi.fn(),
+      filesystems: { NODEFS: { kind: 'NODEFS' } },
+      mount: vi.fn(),
+      unmount: vi.fn(),
       mkdir: vi.fn(),
-      readFile: vi.fn().mockReturnValue(Uint8Array.from(Buffer.from('<ComicInfo><Title>CB7 Comic</Title></ComicInfo>'))),
-      readdir: vi.fn().mockReturnValue(['.', '..', 'ComicInfo.xml']),
-      unlink: vi.fn(),
       rmdir: vi.fn(),
     };
+    const callMain = vi.fn();
+    mockGetSevenZip.mockResolvedValue({ FS: fsApi, callMain } as any);
 
-    mockGetSevenZip.mockResolvedValue({ FS: fsApi, callMain: vi.fn() } as any);
-
-    const result = await extractCb7Metadata('/book.cb7');
+    const result = await extractCb7Metadata('/books/book.cb7');
 
     expect(result?.title).toBe('CB7 Comic');
-    expect(fsApi.rmdir).toHaveBeenCalled();
-    expect(fsApi.unlink).toHaveBeenCalled();
+    expect(callMain).toHaveBeenCalledWith(['e', '/meta_test_input/book.cb7', '-o/meta_test_output', 'ComicInfo.xml', '-y']);
+    expect(mockReadFile).not.toHaveBeenCalledWith('/books/book.cb7');
+    expect(mockReadFile).toHaveBeenCalledWith('/tmp/bookorbit-meta-test/ComicInfo.xml');
+    expect(fsApi.unmount).toHaveBeenCalledWith('/meta_test_output');
+    expect(fsApi.unmount).toHaveBeenCalledWith('/meta_test_input');
+    expect(fsApi.rmdir).toHaveBeenCalledWith('/meta_test_output');
+    expect(fsApi.rmdir).toHaveBeenCalledWith('/meta_test_input');
+    expect(mockRm).toHaveBeenCalledWith('/tmp/bookorbit-meta-test', { recursive: true, force: true });
   });
 
-  it('cleans up artifacts even when extraction command throws', async () => {
+  it('cleans up mounts and temp dir even when extraction command throws', async () => {
     const fsApi = {
-      open: vi.fn().mockReturnValue(1),
-      write: vi.fn(),
-      close: vi.fn(),
+      filesystems: { NODEFS: { kind: 'NODEFS' } },
+      mount: vi.fn(),
+      unmount: vi.fn(),
       mkdir: vi.fn(),
-      readFile: vi.fn(),
-      readdir: vi.fn().mockReturnValue(['.', '..']),
-      unlink: vi.fn(),
       rmdir: vi.fn(),
     };
     const callMain = vi.fn().mockImplementation(() => {
       throw new Error('extract failed');
     });
-
     mockGetSevenZip.mockResolvedValue({ FS: fsApi, callMain } as any);
 
-    await expect(extractCb7Metadata('/book.cb7')).resolves.toBeNull();
-    expect(fsApi.rmdir).toHaveBeenCalled();
-    expect(fsApi.unlink).toHaveBeenCalled();
+    await expect(extractCb7Metadata('/books/book.cb7')).resolves.toBeNull();
+    expect(fsApi.unmount).toHaveBeenCalledWith('/meta_test_output');
+    expect(fsApi.unmount).toHaveBeenCalledWith('/meta_test_input');
+    expect(fsApi.rmdir).toHaveBeenCalledWith('/meta_test_output');
+    expect(fsApi.rmdir).toHaveBeenCalledWith('/meta_test_input');
+    expect(mockRm).toHaveBeenCalledWith('/tmp/bookorbit-meta-test', { recursive: true, force: true });
   });
 });

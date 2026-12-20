@@ -1,13 +1,14 @@
-import { readFile } from 'fs/promises';
+import { lstat, mkdtemp, readFile, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { XMLParser } from 'fast-xml-parser';
-import { createExtractorFromData, UnrarError } from 'node-unrar-js';
+import { createExtractorFromFile, UnrarError } from 'node-unrar-js';
 import { parseSeriesIndex } from '@bookorbit/types';
 import { extractCbzZipEntry, isSupportedCbzZipCompression, readCbzZipIndex } from '../../../common/cbz-zip-reader';
-import { getSevenZip } from '../../../common/sevenzip';
 import { identifyComicInfoLink, splitComicInfoWeb, type ComicInfoLinkProviderKey } from '../../../common/utils/comic-info-web.utils';
 import { parsePublishedDateKey, parsePublishedYear } from '../../../common/utils/published-date.utils';
 import { normalizeSeriesTotalBooks } from '../../../common/utils/series-total-books.utils';
-import { cleanupSevenZipArtifacts, createSevenZipTempId, type SevenZipInstance } from './sevenzip-vfs';
+import { withMountedSevenZip } from './sevenzip-vfs';
 
 export interface ParsedCbzComicMetadata {
   issueNumber: string | null;
@@ -298,10 +299,6 @@ function parseComicBookInfoJson(comment: string): ParsedCbzMetadata | null {
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
-function toArrayBuffer(buf: Buffer): ArrayBuffer {
-  return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
-}
-
 /** ComicInfo.xml is a few kilobytes of text; this leaves room for a long summary and no more. */
 const MAX_COMIC_INFO_BYTES = 8 * 1024 * 1024;
 
@@ -334,19 +331,24 @@ export async function extractCbzMetadata(absolutePath: string): Promise<ParsedCb
   }
 }
 
-/** Extract ComicInfo.xml metadata from a CBR (RAR) file. */
+/** Extract ComicInfo.xml metadata from a CBR (RAR) file without buffering the archive in memory. */
 export async function extractCbrMetadata(absolutePath: string): Promise<ParsedCbzMetadata | null> {
+  let tempDir: string | null = null;
+
   try {
-    const buf = await readFile(absolutePath);
-    const ab = toArrayBuffer(buf);
+    tempDir = await mkdtemp(join(tmpdir(), 'bookorbit-cbr-meta-'));
+    const extractedName = 'ComicInfo.xml';
+    const extractor = await createExtractorFromFile({
+      filepath: absolutePath,
+      targetPath: tempDir,
+      filenameTransform: () => extractedName,
+    });
+    const { files } = extractor.extract({ files: (h) => !h.flags.directory && h.name.toLowerCase() === 'comicinfo.xml' });
 
-    const extractor = await createExtractorFromData({ data: ab });
-    const { files } = extractor.extract({ files: (h) => h.name.toLowerCase() === 'comicinfo.xml' });
-
-    let xmlBuf: Buffer | undefined;
+    let found = false;
     try {
       for (const file of files) {
-        if (!file.fileHeader.flags.directory && file.extraction) xmlBuf = Buffer.from(file.extraction);
+        if (!file.fileHeader.flags.directory) found = true;
       }
     } catch (err) {
       // Some RAR 1.5 archives throw ERAR_BAD_DATA at the end-of-archive marker.
@@ -354,53 +356,33 @@ export async function extractCbrMetadata(absolutePath: string): Promise<ParsedCb
       if (!(err instanceof UnrarError)) throw err;
     }
 
-    return xmlBuf ? parseComicInfoXml(xmlBuf) : null;
-  } catch {
-    return null;
-  }
-}
-
-/** Extract ComicInfo.xml metadata from a CB7 (7-Zip) file. */
-export async function extractCb7Metadata(absolutePath: string): Promise<ParsedCbzMetadata | null> {
-  let sz: SevenZipInstance | null = null;
-  let archivePath: string | null = null;
-  let outDir: string | null = null;
-
-  try {
-    sz = await getSevenZip();
-    const buf = await readFile(absolutePath);
-
-    const id = createSevenZipTempId('meta');
-    archivePath = `/${id}`;
-    outDir = `/${id}_out`;
-
-    const fd = sz.FS.open(archivePath, 'w+');
-    sz.FS.write(fd, buf, 0, buf.length);
-    sz.FS.close(fd);
-
-    try {
-      sz.FS.mkdir(outDir);
-    } catch {
-      // already exists
-    }
-
-    // Extract only ComicInfo.xml — avoids decompressing the whole solid block.
-    sz.callMain(['e', archivePath, `-o${outDir}`, 'ComicInfo.xml', '-y']);
-
-    let result: ParsedCbzMetadata | null = null;
-    try {
-      const xmlData = sz.FS.readFile(`${outDir}/ComicInfo.xml`);
-      result = parseComicInfoXml(Buffer.from(xmlData));
-    } catch {
-      // ComicInfo.xml not present — that's fine
-    }
-
-    return result;
+    if (!found) return null;
+    const xmlPath = join(tempDir, extractedName);
+    const info = await lstat(xmlPath).catch(() => null);
+    if (!info || !info.isFile() || info.size > MAX_COMIC_INFO_BYTES) return null;
+    return parseComicInfoXml(await readFile(xmlPath));
   } catch {
     return null;
   } finally {
-    if (sz && archivePath && outDir) {
-      cleanupSevenZipArtifacts(sz, archivePath, outDir);
+    if (tempDir) {
+      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
     }
+  }
+}
+
+/** Extract ComicInfo.xml metadata from a CB7 (7-Zip) file via NODEFS without buffering the archive in memory. */
+export async function extractCb7Metadata(absolutePath: string): Promise<ParsedCbzMetadata | null> {
+  try {
+    return await withMountedSevenZip(absolutePath, 'meta', async ({ sz, archiveMountPath, outputMountPath, outputDir }) => {
+      // Extract only ComicInfo.xml so solid blocks are not decompressed unnecessarily.
+      sz.callMain(['e', archiveMountPath, `-o${outputMountPath}`, 'ComicInfo.xml', '-y']);
+
+      const xmlPath = join(outputDir, 'ComicInfo.xml');
+      const info = await lstat(xmlPath).catch(() => null);
+      if (!info || !info.isFile() || info.size > MAX_COMIC_INFO_BYTES) return null;
+      return parseComicInfoXml(await readFile(xmlPath));
+    });
+  } catch {
+    return null;
   }
 }
