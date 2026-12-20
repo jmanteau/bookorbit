@@ -274,6 +274,40 @@ describe('DeliveryArtifactService', () => {
     await artifact.release();
   });
 
+  it('allows an inode-only change when mtime and size still match', async () => {
+    const path = join(directory, 'source.epub');
+    await fixture(path, false);
+    const info = await stat(path);
+
+    const artifact = await service.prepare(
+      { id: 12, absolutePath: path, format: 'epub', mtime: new Date(Math.floor(info.mtimeMs)), sizeBytes: info.size, ino: BigInt(info.ino) + 1n },
+      'original',
+    );
+    expect(artifact.actualVariant).toBe('original');
+    await artifact.release();
+  });
+
+  it('rejects an inode change when the provided fileHash no longer matches', async () => {
+    const path = join(directory, 'source.epub');
+    await fixture(path, false);
+    const info = await stat(path);
+
+    await expect(
+      service.prepare(
+        {
+          id: 13,
+          absolutePath: path,
+          format: 'epub',
+          mtime: new Date(Math.floor(info.mtimeMs)),
+          sizeBytes: info.size,
+          ino: BigInt(info.ino) + 1n,
+          fileHash: 'deadbeef',
+        },
+        'original',
+      ),
+    ).rejects.toThrow();
+  });
+
   it('refuses a cache root symlink and does not publish into its target', async () => {
     const target = join(directory, 'outside');
     await mkdir(target);

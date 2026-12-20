@@ -84,6 +84,7 @@ export class KoboDeliveryService {
         mtime: file.mtime,
         sizeBytes: file.sizeBytes,
         ino: file.ino,
+        fileHash: file.fileHash,
       },
       policy,
     );
@@ -224,6 +225,7 @@ export class KoboDeliveryService {
         mtime: file.mtime,
         sizeBytes: file.sizeBytes,
         ino: file.ino,
+        fileHash: file.fileHash,
       },
       record.metadata.actualVariant === 'original' ? 'original' : 'audioless_epub',
       record.metadata.sourceRevision,

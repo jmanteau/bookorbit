@@ -25,6 +25,7 @@ export interface DeliverySource {
   mtime?: Date | null;
   sizeBytes?: number | null;
   ino?: bigint;
+  fileHash?: string | null;
 }
 export interface DeliveryArtifact extends DeliveryArtifactMetadata {
   path: string;
@@ -115,12 +116,15 @@ export class DeliveryArtifactService {
           const before = await handle.stat();
           if (source.mtime) {
             const diskStat = await handle.stat({ bigint: true });
-            if (
-              Number(diskStat.mtimeMs) !== source.mtime.getTime() ||
-              (source.sizeBytes != null && Number(diskStat.size) !== source.sizeBytes) ||
-              (source.ino !== undefined && diskStat.ino !== source.ino)
-            )
-              throw new StaleDeliverySourceException();
+            const mtimeChanged = Number(diskStat.mtimeMs) !== source.mtime.getTime();
+            const sizeChanged = source.sizeBytes != null && Number(diskStat.size) !== source.sizeBytes;
+            if (mtimeChanged || sizeChanged) throw new StaleDeliverySourceException();
+
+            // Network mounts (CIFS noserverino) and movers (Unraid) can change inode numbers without changing the file.
+            if (source.ino !== undefined && diskStat.ino !== source.ino && source.fileHash) {
+              const diskHash = await computeFileHashFromHandle(handle);
+              if (diskHash !== source.fileHash) throw new StaleDeliverySourceException();
+            }
           }
           const revisionKey = `${source.id}:${resolvedSource}:${deliveryFileSignature(before)}`;
           const knownRevision = this.revisions.get(revisionKey);
