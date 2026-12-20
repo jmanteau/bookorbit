@@ -1388,3 +1388,40 @@ describe('binary path env var override', () => {
     expect(execFileMock).toHaveBeenCalledWith('ffprobe', expect.any(Array), expect.any(Object), expect.any(Function));
   });
 });
+
+describe('extractAudioMetadata - cover timeout', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('kills a stalled ffmpeg cover extraction with SIGKILL after the timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      makeExecFileSuccess(
+        makeProbeOutput({
+          format: { duration: '600', tags: { title: 'Stalled Cover' } },
+          streams: [
+            { codec_type: 'audio', codec_name: 'aac' },
+            { codec_type: 'video', codec_name: 'mjpeg' },
+          ],
+        }),
+      );
+
+      const stalledProc = Object.assign(new EventEmitter(), {
+        stdout: new EventEmitter(),
+        kill: vi.fn(),
+      });
+      mockSpawn.mockReturnValue(stalledProc);
+
+      const pending = extractAudioMetadata('/nas/audiobook.m4b');
+      await vi.advanceTimersByTimeAsync(30_000);
+      const result = await pending;
+
+      expect(stalledProc.kill).toHaveBeenCalledWith('SIGKILL');
+      expect(result?.title).toBe('Stalled Cover');
+      expect(result?.coverBytes).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});

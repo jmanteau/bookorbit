@@ -49,8 +49,14 @@ function cleanXmp(value: string | null): string | null {
   return trimmed.includes('<rdf:RDF') || trimmed.includes('<x:xmpmeta') ? trimmed : null;
 }
 
+const PDFINFO_TIMEOUT_MS = 30_000;
+
 async function runPdfInfo(args: string[]): Promise<string> {
-  const { stdout } = await execFileAsync('pdfinfo', args, { maxBuffer: PDFINFO_MAX_BUFFER_BYTES });
+  const { stdout } = await execFileAsync('pdfinfo', args, {
+    maxBuffer: PDFINFO_MAX_BUFFER_BYTES,
+    timeout: PDFINFO_TIMEOUT_MS,
+    killSignal: 'SIGKILL',
+  });
   return stdout;
 }
 
