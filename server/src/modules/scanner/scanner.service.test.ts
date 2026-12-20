@@ -5903,4 +5903,57 @@ describe('scan cost on large libraries', () => {
     expect(repo.createBook).not.toHaveBeenCalled();
     expect(repo.failScanJob).toHaveBeenCalledWith(expect.any(Number), 'I/O error');
   });
+
+  it('does not mark known books missing when walking the library folder fails with EIO', async () => {
+    mockFindCandidates.mockRejectedValue(Object.assign(new Error('I/O error'), { code: 'EIO' }));
+    const repo = makeRepo({
+      findBooksByLibraryFolder: vi.fn().mockResolvedValue([
+        {
+          id: 42,
+          libraryId: 1,
+          libraryFolderId: 1,
+          folderPath: '/library/Author/Book',
+          status: 'present',
+        },
+      ]),
+      findBookFilesByLibraryFolder: vi.fn().mockResolvedValue([makeBookFile({ id: 99, bookId: 42 })]),
+    });
+    const done = awaitScan(repo);
+    const { service } = makeService(repo);
+
+    await service.startScan(1, 'manual');
+    await done;
+
+    expect(repo.markBooksAsMissing).not.toHaveBeenCalled();
+  });
+
+  it('keeps a book present when stat fails with transient EIO or ETIMEDOUT during missing check', async () => {
+    mockFindCandidates.mockResolvedValue({
+      candidates: [],
+      skippedDirs: new Set(),
+      unchangedDirs: new Set(),
+      dirMtimes: new Map(),
+    });
+    mockStat.mockRejectedValue(Object.assign(new Error('timed out'), { code: 'ETIMEDOUT' }));
+    const repo = makeRepo({
+      findBooksByLibraryFolder: vi.fn().mockResolvedValue([
+        {
+          id: 42,
+          libraryId: 1,
+          libraryFolderId: 1,
+          folderPath: '/library/Author/Book',
+          status: 'present',
+        },
+      ]),
+      findBookFilesByLibraryFolder: vi.fn().mockResolvedValue([makeBookFile({ id: 99, bookId: 42 })]),
+      findBookFilesByBookIds: vi.fn().mockResolvedValue([makeBookFile({ id: 99, bookId: 42 })]),
+    });
+    const done = awaitScan(repo);
+    const { service } = makeService(repo);
+
+    await service.startScan(1, 'manual');
+    await done;
+
+    expect(repo.markBooksAsMissing).not.toHaveBeenCalled();
+  });
 });
