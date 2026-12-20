@@ -19,6 +19,7 @@ import { BookDockKeptFilesService } from './book-dock-kept-files.service';
 import { classifyDockPath, LEGACY_COVERS_DIR, unitDirectoryOf, type DockPathInfo } from './library-dock-paths';
 
 const DEBOUNCE_MS = 500;
+const MAX_RESCAN_INTERVAL_SECONDS = 86_400;
 
 /** Where a path's files go: Unsorted, or a library dock that is turned on. */
 interface DockTarget {
@@ -32,6 +33,9 @@ interface DockTarget {
 export class BookDockWatcherService implements OnApplicationBootstrap, OnModuleDestroy {
   private readonly logger = new Logger(BookDockWatcherService.name);
   private bookDockPath: string;
+  private readonly rescanIntervalSeconds: number;
+  private rescanTimer: ReturnType<typeof setInterval> | null = null;
+  private periodicRescanInFlight = false;
   private subscription: FSWatcher | null = null;
   private scanPromise: Promise<void> | null = null;
   private stopping = false;
@@ -64,17 +68,25 @@ export class BookDockWatcherService implements OnApplicationBootstrap, OnModuleD
   ) {
     const appDataPath = this.config.get<string>('storage.appDataPath') ?? '/data';
     this.bookDockPath = this.config.get<string>('storage.bookDockPath') ?? join(appDataPath, 'book-dock');
+    const configuredInterval = this.config.get<number>('storage.bookDockRescanIntervalSeconds') ?? 0;
+    this.rescanIntervalSeconds =
+      Number.isFinite(configuredInterval) && configuredInterval > 0 ? Math.min(Math.floor(configuredInterval), MAX_RESCAN_INTERVAL_SECONDS) : 0;
   }
 
   async onApplicationBootstrap(): Promise<void> {
     this.closed = false;
     await this.startWatcher();
+    this.startPeriodicRescan();
     this.rescan().catch((err) => this.logger.warn(`Initial Book Dock rescan failed: ${(err as Error).message}`));
   }
 
   async onModuleDestroy(): Promise<void> {
     this.stopping = true;
     this.closed = true;
+    if (this.rescanTimer) {
+      clearInterval(this.rescanTimer);
+      this.rescanTimer = null;
+    }
     for (const entry of this.pendingTimers.values()) clearTimeout(entry.timer);
     this.pendingTimers.clear();
     this.pendingScans.clear();
@@ -123,6 +135,35 @@ export class BookDockWatcherService implements OnApplicationBootstrap, OnModuleD
     // Kept files whose deletion the watcher missed, while the server was down or not watching.
     await this.keptFiles.prune();
     this.emitChange();
+  }
+
+  private startPeriodicRescan(): void {
+    if (this.rescanIntervalSeconds <= 0 || this.rescanTimer) return;
+    this.logger.log(
+      `[book_dock.periodic_rescan] [start] intervalSeconds=${this.rescanIntervalSeconds} path="${sanitizeLogValue(this.bookDockPath)}" - periodic Book Dock rescan enabled`,
+    );
+    this.rescanTimer = setInterval(() => {
+      void this.runPeriodicRescan();
+    }, this.rescanIntervalSeconds * 1000);
+    this.rescanTimer.unref?.();
+  }
+
+  private async runPeriodicRescan(): Promise<void> {
+    if (this.closed || this.stopping || this.scanPromise || this.periodicRescanInFlight) return;
+    this.periodicRescanInFlight = true;
+    const startedAt = Date.now();
+    try {
+      if (await this.processingState.isPaused()) return;
+      await this.rescan();
+    } catch (err) {
+      const errorClass = err instanceof Error ? err.name : 'Error';
+      const message = err instanceof Error ? err.message : String(err);
+      this.logger.warn(
+        `[book_dock.periodic_rescan] [fail] durationMs=${Date.now() - startedAt} errorClass=${errorClass} error="${sanitizeLogValue(message)}" - periodic Book Dock rescan failed`,
+      );
+    } finally {
+      this.periodicRescanInFlight = false;
+    }
   }
 
   private async startWatcher(): Promise<void> {

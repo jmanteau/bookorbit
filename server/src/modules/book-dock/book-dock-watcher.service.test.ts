@@ -28,9 +28,13 @@ import { waitForStability } from '../../common/utils/fs-stability.utils';
 import { isPrimaryFormat } from '../scanner/lib/classify';
 import { BookDockWatcherService } from './book-dock-watcher.service';
 
-function makeService(bookDockPath = '/data/book-dock') {
+function makeService(bookDockPath = '/data/book-dock', rescanIntervalSeconds = 0) {
   const config = {
-    get: vi.fn().mockImplementation((key: string) => (key === 'storage.bookDockPath' ? bookDockPath : undefined)),
+    get: vi.fn().mockImplementation((key: string) => {
+      if (key === 'storage.bookDockPath') return bookDockPath;
+      if (key === 'storage.bookDockRescanIntervalSeconds') return rescanIntervalSeconds;
+      return undefined;
+    }),
   };
   const ingestService = {
     ingestFromWatchedFolder: vi.fn(),
@@ -442,5 +446,107 @@ describe('BookDockWatcherService', () => {
     expect(close).toHaveBeenCalledTimes(1);
     expect((service as any).pendingTimers.size).toBe(0);
     expect((service as any).subscription).toBeNull();
+  });
+
+  it('schedules periodic rescans only when configured and stops them on destroy', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(watch).mockReturnValue(makeReadyWatcher() as never);
+      const { service } = makeService('/data/book-dock', 30);
+      const rescanSpy = vi.spyOn(service, 'rescan').mockResolvedValue(undefined);
+
+      await service.onApplicationBootstrap();
+      expect(rescanSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(rescanSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rescanSpy).toHaveBeenCalledTimes(2);
+
+      await service.onModuleDestroy();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(rescanSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not schedule periodic rescans when interval is 0', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(watch).mockReturnValue(makeReadyWatcher() as never);
+      const { service } = makeService('/data/book-dock', 0);
+      const rescanSpy = vi.spyOn(service, 'rescan').mockResolvedValue(undefined);
+
+      await service.onApplicationBootstrap();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(rescanSpy).toHaveBeenCalledTimes(1);
+
+      await service.onModuleDestroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips a periodic rescan tick when another scan is already in flight', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(watch).mockReturnValue(makeReadyWatcher() as never);
+      const { service } = makeService('/data/book-dock', 10);
+      const rescanSpy = vi.spyOn(service, 'rescan').mockResolvedValue(undefined);
+
+      await service.onApplicationBootstrap();
+      (service as any).scanPromise = Promise.resolve();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(rescanSpy).toHaveBeenCalledTimes(1);
+
+      (service as any).scanPromise = null;
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(rescanSpy).toHaveBeenCalledTimes(2);
+
+      await service.onModuleDestroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not emit change events on periodic ticks while Book Dock is paused', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(watch).mockReturnValue(makeReadyWatcher() as never);
+      const { service, processingState, gateway } = makeService('/data/book-dock', 10);
+      processingState.isPaused.mockResolvedValue(true);
+
+      await service.onApplicationBootstrap();
+      gateway.emitChanged.mockClear();
+
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(gateway.emitChanged).not.toHaveBeenCalled();
+
+      await service.onModuleDestroy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clamps oversized periodic rescan intervals to prevent 32-bit timer overflow', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(watch).mockReturnValue(makeReadyWatcher() as never);
+      const { service } = makeService('/data/book-dock', 9_999_999);
+      const rescanSpy = vi.spyOn(service, 'rescan').mockResolvedValue(undefined);
+
+      await service.onApplicationBootstrap();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(rescanSpy).toHaveBeenCalledTimes(1);
+
+      await vi.advanceTimersByTimeAsync(86_400_000 - 10_000);
+      expect(rescanSpy).toHaveBeenCalledTimes(2);
+
+      await service.onModuleDestroy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
