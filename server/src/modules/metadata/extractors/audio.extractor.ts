@@ -13,6 +13,7 @@ const FFMPEG_PATH = process.env.FFMPEG_PATH?.trim() || 'ffmpeg';
 // would surface as a failed read of a perfectly good file.
 const FFPROBE_OUTPUT_MAX_BUFFER_BYTES = 10 * 1024 * 1024;
 const MAX_EMBEDDED_COVER_BYTES = 32 * 1_024 * 1_024;
+const FFMPEG_COVER_TIMEOUT_MS = 30_000;
 
 export interface AudioExtractResult {
   title: string | null;
@@ -310,8 +311,15 @@ async function extractCoverBytes(absolutePath: string, streams: FfprobeStream[])
     const finish = (value: Buffer | null) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       resolve(value);
     };
+    const timer = setTimeout(() => {
+      chunks.length = 0;
+      proc.kill('SIGKILL');
+      finish(null);
+    }, FFMPEG_COVER_TIMEOUT_MS);
+    timer.unref?.();
     proc.stdout.on('data', (chunk: Buffer) => {
       totalBytes += chunk.length;
       if (totalBytes > MAX_EMBEDDED_COVER_BYTES) {

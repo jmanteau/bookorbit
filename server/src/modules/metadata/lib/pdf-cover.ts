@@ -9,11 +9,13 @@ const FIRST_PAGE = ['-f', '1', '-l', '1'];
 const PDF_COVER_DPI = 150;
 const PDF_POINTS_PER_INCH = 72;
 const PDF_COVER_MAX_EDGE_PX = 2400;
+const PDF_COVER_RENDER_TIMEOUT_MS = 30_000;
 
 async function renderEdge(absolutePath: string): Promise<number> {
   const info = await execFileAsync('pdfinfo', [...FIRST_PAGE, absolutePath], {
     env: { ...process.env, LC_ALL: 'C' },
     timeout: 5_000,
+    killSignal: 'SIGKILL',
   }).catch(() => null);
   const size = info?.stdout.match(/^Page\s+1\s+size:\s+(\d+(?:\.\d+)?)\s+x\s+(\d+(?:\.\d+)?)\s+pts\b/m);
   if (!size) return PDF_COVER_MAX_EDGE_PX;
@@ -29,7 +31,10 @@ export async function extractPdfCover(absolutePath: string): Promise<Buffer | nu
 
   try {
     const edge = await renderEdge(absolutePath);
-    await execFileAsync('pdftoppm', ['-jpeg', '-singlefile', '-cropbox', '-scale-to', String(edge), ...FIRST_PAGE, absolutePath, outPrefix]);
+    await execFileAsync('pdftoppm', ['-jpeg', '-singlefile', '-cropbox', '-scale-to', String(edge), ...FIRST_PAGE, absolutePath, outPrefix], {
+      timeout: PDF_COVER_RENDER_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    });
     return await readFile(`${outPrefix}.jpg`);
   } finally {
     await rm(tmpDir, { recursive: true, force: true });
