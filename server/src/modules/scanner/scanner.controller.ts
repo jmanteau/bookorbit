@@ -1,5 +1,5 @@
 import { AuditAction, AuditResource, Permission } from '@bookorbit/types';
-import { Controller, DefaultValuePipe, Get, HttpCode, HttpStatus, Param, ParseIntPipe, Post, Query } from '@nestjs/common';
+import { Controller, DefaultValuePipe, Get, HttpCode, HttpStatus, Param, ParseBoolPipe, ParseIntPipe, Post, Query } from '@nestjs/common';
 
 import { Auditable } from '../../common/decorators/auditable.decorator';
 import { KeyLibraryScoped, RequireLibraryAccess } from '../../common/decorators/require-library-access.decorator';
@@ -20,8 +20,8 @@ export class ScannerController {
   @KeyLibraryScoped()
   @RequirePermission(Permission.ManageLibraries)
   @HttpCode(HttpStatus.ACCEPTED)
-  scan(@Param('id', ParseIntPipe) libraryId: number) {
-    return this.scannerService.startScan(libraryId, 'manual');
+  scan(@Param('id', ParseIntPipe) libraryId: number, @Query('forceFullScan', new DefaultValuePipe(false), ParseBoolPipe) forceFullScan = false) {
+    return this.scannerService.startScan(libraryId, 'manual', forceFullScan);
   }
 
   /**
