@@ -1853,6 +1853,9 @@ export class ScannerService implements OnApplicationBootstrap {
           this.logger.warn(
             `[${event}] [fail] libraryId=${libraryId} jobId=${jobId} path="${sanitizeLogValue(folder.path)}" durationMs=${Date.now() - startedAt} errorClass=${err instanceof Error ? err.name : 'Error'} error="${sanitizeLogValue(err instanceof Error ? err.message : String(err))}" - cannot walk folder`,
           );
+          // Skip missing-book detection and dir-mtime persistence for this folder so a transient
+          // EIO/ETIMEDOUT during walk does not demote every known book in the folder to missing.
+          continue;
         }
 
         if (allowed) {
@@ -3058,8 +3061,16 @@ export class ScannerService implements OnApplicationBootstrap {
       const batch = files.slice(i, i + MISSING_FILE_STAT_BATCH_SIZE);
       await Promise.all(
         batch.map(async (file) => {
-          const fileStat = await stat(file.absolutePath).catch(() => null);
-          if (fileStat?.isFile()) presentBookIds.add(file.bookId);
+          try {
+            const fileStat = await stat(file.absolutePath);
+            if (fileStat.isFile()) presentBookIds.add(file.bookId);
+          } catch (err) {
+            const code = (err as NodeJS.ErrnoException).code;
+            // Match isBookMissingOnDisk: only ENOENT/ENOTDIR confirm the file is gone.
+            if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+              presentBookIds.add(file.bookId);
+            }
+          }
         }),
       );
     }
