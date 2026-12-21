@@ -1373,6 +1373,7 @@ export class OpdsBookService {
     mtime: Date | null;
     sizeBytes: number | null;
     ino: bigint;
+    fileHash: string | null;
     absolutePath: string;
     format: string;
     readAlong: boolean;
@@ -1387,6 +1388,7 @@ export class OpdsBookService {
         updatedAt: bookFiles.updatedAt,
         mtime: bookFiles.mtime,
         ino: bookFiles.ino,
+        fileHash: bookFiles.fileHash,
         format: bookFiles.format,
         role: bookFiles.role,
         sizeBytes: bookFiles.sizeBytes,
@@ -1430,6 +1432,7 @@ export class OpdsBookService {
       mtime: file.mtime,
       sizeBytes: file.sizeBytes,
       ino: file.ino,
+      fileHash: file.fileHash,
       absolutePath: file.absolutePath,
       format: file.format ?? 'unknown',
       readAlong: file.format?.toLowerCase() === 'epub' && file.mediaOverlayAvailable,
