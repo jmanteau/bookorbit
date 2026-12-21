@@ -7,7 +7,16 @@ describe('ScannerController', () => {
 
     void controller.scan(42);
 
-    expect(scannerService.startScan).toHaveBeenCalledWith(42, 'manual');
+    expect(scannerService.startScan).toHaveBeenCalledWith(42, 'manual', false);
+  });
+
+  it('forwards forceFullScan=true when requested on a manual scan', () => {
+    const scannerService = { startScan: vi.fn().mockResolvedValue({ jobId: 12 }), refreshCovers: vi.fn() } as any;
+    const controller = new ScannerController(scannerService, {} as any);
+
+    void controller.scan(42, true);
+
+    expect(scannerService.startScan).toHaveBeenCalledWith(42, 'manual', true);
   });
 
   it('delegates scan history requests with the caller-supplied limit', () => {
