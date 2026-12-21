@@ -1,45 +1,29 @@
-import { readFile } from 'fs/promises';
-import { getSevenZip } from '../../../common/sevenzip';
-import { compareArchiveEntryNames, isArchiveImageFile } from './archive-image-utils';
-import { cleanupSevenZipArtifacts, createSevenZipTempId, type SevenZipInstance } from './sevenzip-vfs';
+import { lstat, readdir, readFile } from 'fs/promises';
+import { join } from 'path';
+import { compareArchiveEntryNames, isArchiveImageFile, isHiddenArchivePath } from './archive-image-utils';
+import { withMountedSevenZip } from './sevenzip-vfs';
+
+const MAX_COMIC_COVER_BYTES = 32 * 1024 * 1024;
 
 export async function extractCb7Cover(absolutePath: string): Promise<Buffer | null> {
-  let sz: SevenZipInstance | null = null;
-  let archivePath: string | null = null;
-  let outDir: string | null = null;
-
   try {
-    sz = await getSevenZip();
-    const buf = await readFile(absolutePath);
+    return await withMountedSevenZip(absolutePath, 'cover', async ({ sz, archiveMountPath, outputMountPath, outputDir }) => {
+      sz.callMain(['e', archiveMountPath, `-o${outputMountPath}`, '-y']);
 
-    // Use a unique ID to avoid VFS path collisions between concurrent requests.
-    const id = createSevenZipTempId('cover');
-    archivePath = `/${id}`;
-    outDir = `/${id}_out`;
+      const files = (await readdir(outputDir))
+        .filter((f) => f !== '.' && f !== '..' && isArchiveImageFile(f) && !isHiddenArchivePath(f))
+        .sort(compareArchiveEntryNames);
 
-    const fd = sz.FS.open(archivePath, 'w+');
-    sz.FS.write(fd, buf, 0, buf.length);
-    sz.FS.close(fd);
+      for (const file of files) {
+        const candidate = join(outputDir, file);
+        const info = await lstat(candidate).catch(() => null);
+        if (!info || !info.isFile() || info.size > MAX_COMIC_COVER_BYTES) continue;
+        return await readFile(candidate);
+      }
 
-    try {
-      sz.FS.mkdir(outDir);
-    } catch {
-      // already exists
-    }
-
-    sz.callMain(['e', archivePath, `-o${outDir}`, '-y']);
-
-    const files = sz.FS.readdir(outDir)
-      .filter((f) => f !== '.' && f !== '..' && isArchiveImageFile(f))
-      .sort(compareArchiveEntryNames);
-
-    const result = files.length > 0 ? Buffer.from(sz.FS.readFile(`${outDir}/${files[0]}`)) : null;
-    return result;
+      return null;
+    });
   } catch {
     return null;
-  } finally {
-    if (sz && archivePath && outDir) {
-      cleanupSevenZipArtifacts(sz, archivePath, outDir);
-    }
   }
 }

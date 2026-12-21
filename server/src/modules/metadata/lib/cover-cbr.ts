@@ -1,18 +1,17 @@
-import { readFile } from 'fs/promises';
-import { createExtractorFromData, UnrarError } from 'node-unrar-js';
+import { lstat, mkdtemp, readFile, rm } from 'fs/promises';
+import { tmpdir } from 'os';
+import { extname, join } from 'path';
+import { createExtractorFromFile, UnrarError } from 'node-unrar-js';
 import { compareArchiveEntryNames, isArchiveImageFile, isHiddenArchivePath } from './archive-image-utils';
 
-function toArrayBuffer(buf: Buffer): ArrayBuffer {
-  return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength) as ArrayBuffer;
-}
+const MAX_COMIC_COVER_BYTES = 32 * 1024 * 1024;
 
 export async function extractCbrCover(absolutePath: string): Promise<Buffer | null> {
-  try {
-    const buf = await readFile(absolutePath);
-    const ab = toArrayBuffer(buf);
+  let tempDir: string | null = null;
 
-    // First pass: list files to find the first image, sorted naturally.
-    const listExtractor = await createExtractorFromData({ data: ab });
+  try {
+    // First pass: list headers directly from disk to find the first image, sorted naturally.
+    const listExtractor = await createExtractorFromFile({ filepath: absolutePath });
     const { fileHeaders } = listExtractor.getFileList();
     const images: { name: string }[] = [];
     try {
@@ -31,17 +30,32 @@ export async function extractCbrCover(absolutePath: string): Promise<Buffer | nu
     if (images.length === 0) return null;
     const firstName = images[0].name;
 
+    tempDir = await mkdtemp(join(tmpdir(), 'bookorbit-cbr-cover-'));
+    const extractedName = `cover${extname(firstName)}`;
+
     // Second pass: pass an array so the extractor stops after the first match
     // and never hits the malformed end-of-archive marker in some RAR 1.5 files.
-    const extractExtractor = await createExtractorFromData({ data: ab });
+    const extractExtractor = await createExtractorFromFile({
+      filepath: absolutePath,
+      targetPath: tempDir,
+      filenameTransform: () => extractedName,
+    });
     const { files } = extractExtractor.extract({ files: [firstName] });
-    let result: Uint8Array | undefined;
+    let found = false;
     for (const file of files) {
-      if (!file.fileHeader.flags.directory) result = file.extraction;
+      if (!file.fileHeader.flags.directory) found = true;
     }
 
-    return result ? Buffer.from(result) : null;
+    if (!found) return null;
+    const extractedPath = join(tempDir, extractedName);
+    const info = await lstat(extractedPath).catch(() => null);
+    if (!info || !info.isFile() || info.size > MAX_COMIC_COVER_BYTES) return null;
+    return await readFile(extractedPath);
   } catch {
     return null;
+  } finally {
+    if (tempDir) {
+      await rm(tempDir, { recursive: true, force: true }).catch(() => undefined);
+    }
   }
 }
