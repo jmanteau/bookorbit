@@ -41,20 +41,18 @@ describe('extractPdfCover', () => {
     mockReadFile.mockResolvedValue(coverBytes);
 
     await expect(extractPdfCover(inputPath)).resolves.toEqual(coverBytes);
-    expect(runCommand).toHaveBeenNthCalledWith(1, 'pdfinfo', ['-f', '1', '-l', '1', inputPath], expect.objectContaining({ timeout: 5000 }));
-    expect(runCommand).toHaveBeenNthCalledWith(2, 'pdftoppm', [
-      '-jpeg',
-      '-singlefile',
-      '-cropbox',
-      '-scale-to',
-      edge,
-      '-f',
-      '1',
-      '-l',
-      '1',
-      inputPath,
-      join(renderDir, 'cover'),
-    ]);
+    expect(runCommand).toHaveBeenNthCalledWith(
+      1,
+      'pdfinfo',
+      ['-f', '1', '-l', '1', inputPath],
+      expect.objectContaining({ timeout: 5000, killSignal: 'SIGKILL' }),
+    );
+    expect(runCommand).toHaveBeenNthCalledWith(
+      2,
+      'pdftoppm',
+      ['-jpeg', '-singlefile', '-cropbox', '-scale-to', edge, '-f', '1', '-l', '1', inputPath, join(renderDir, 'cover')],
+      expect.objectContaining({ timeout: 30_000, killSignal: 'SIGKILL' }),
+    );
     expect(mockReadFile).toHaveBeenCalledWith(join(renderDir, 'cover.jpg'));
     expect(mockRm).toHaveBeenCalledWith(renderDir, { recursive: true, force: true });
   });
@@ -65,7 +63,12 @@ describe('extractPdfCover', () => {
 
     await extractPdfCover(inputPath);
 
-    expect(runCommand).toHaveBeenNthCalledWith(2, 'pdftoppm', expect.arrayContaining(['-scale-to', '2400']));
+    expect(runCommand).toHaveBeenNthCalledWith(
+      2,
+      'pdftoppm',
+      expect.arrayContaining(['-scale-to', '2400']),
+      expect.objectContaining({ timeout: 30_000, killSignal: 'SIGKILL' }),
+    );
   });
 
   it('cleans up temp directory even when pdftoppm fails', async () => {

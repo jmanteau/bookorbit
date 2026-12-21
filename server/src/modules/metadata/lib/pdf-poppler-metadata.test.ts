@@ -1,4 +1,10 @@
-import { parsePdfInfoOutput } from './pdf-poppler-metadata';
+const { runCommand } = vi.hoisted(() => ({ runCommand: vi.fn() }));
+
+vi.mock('child_process', () => ({
+  execFile: Object.assign(vi.fn(), { [Symbol.for('nodejs.util.promisify.custom')]: runCommand }),
+}));
+
+import { extractPopplerPdfMetadata, parsePdfInfoOutput } from './pdf-poppler-metadata';
 
 describe('parsePdfInfoOutput', () => {
   it('extracts metadata fields from pdfinfo output', () => {
@@ -39,5 +45,34 @@ Pages:           unknown
       producer: null,
       pageCount: null,
     });
+  });
+});
+
+describe('extractPopplerPdfMetadata', () => {
+  beforeEach(() => {
+    runCommand.mockReset();
+  });
+
+  it('bounds pdfinfo subprocess calls with a timeout and SIGKILL', async () => {
+    runCommand
+      .mockResolvedValueOnce({ stdout: 'Title: Dune\nPages: 412\n', stderr: '' })
+      .mockResolvedValueOnce({ stdout: '<x:xmpmeta></x:xmpmeta>', stderr: '' });
+
+    const result = await extractPopplerPdfMetadata('/books/dune.pdf');
+
+    expect(result?.title).toBe('Dune');
+    expect(result?.pageCount).toBe(412);
+    expect(runCommand).toHaveBeenNthCalledWith(
+      1,
+      'pdfinfo',
+      ['/books/dune.pdf'],
+      expect.objectContaining({ timeout: 30_000, killSignal: 'SIGKILL' }),
+    );
+    expect(runCommand).toHaveBeenNthCalledWith(
+      2,
+      'pdfinfo',
+      ['-meta', '/books/dune.pdf'],
+      expect.objectContaining({ timeout: 30_000, killSignal: 'SIGKILL' }),
+    );
   });
 });
