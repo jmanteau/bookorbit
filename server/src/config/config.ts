@@ -42,6 +42,7 @@ export const storageConfig = registerAs('storage', () => {
     appDataPath,
     bookDockPath: resolve(bookDockPath || join(appDataPath, 'book-dock')),
     libraryBrowseRoot: resolve(libraryBrowseRoot || '/'),
+    bookDockRescanIntervalSeconds: parseNonNegativeInteger(process.env.BOOK_DOCK_RESCAN_INTERVAL_SECONDS, 0),
   };
 });
 
@@ -129,6 +130,14 @@ export const oidcRuntimeConfig = registerAs('oidcRuntime', () => ({
 function parsePositiveInteger(value: string | undefined, fallback: number): number {
   const parsed = Number(value);
   if (!Number.isFinite(parsed) || parsed < 1) {
+    return fallback;
+  }
+  return Math.floor(parsed);
+}
+
+function parseNonNegativeInteger(value: string | undefined, fallback: number): number {
+  const parsed = Number(value);
+  if (!Number.isFinite(parsed) || parsed < 0) {
     return fallback;
   }
   return Math.floor(parsed);
