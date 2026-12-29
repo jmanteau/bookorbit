@@ -126,7 +126,7 @@ function parseIsbn13(value: string | null): string | null {
   return digits.length === 13 ? digits : null;
 }
 
-function parseComicInfoXml(xmlBuf: Buffer): ParsedCbzMetadata | null {
+export function parseComicInfoXml(xmlBuf: Buffer): ParsedCbzMetadata | null {
   try {
     const parsed = xmlParser.parse(xmlBuf.toString('utf-8')) as Record<string, unknown>;
     const ci = parsed['ComicInfo'] as Record<string, unknown> | undefined;
@@ -237,7 +237,7 @@ function parseComicInfoXml(xmlBuf: Buffer): ParsedCbzMetadata | null {
   }
 }
 
-function parseComicBookInfoJson(comment: string): ParsedCbzMetadata | null {
+export function parseComicBookInfoJson(comment: string): ParsedCbzMetadata | null {
   try {
     const data = JSON.parse(comment) as Record<string, unknown>;
     const cbi = data['ComicBookInfo/1.0'] as Record<string, unknown> | undefined;

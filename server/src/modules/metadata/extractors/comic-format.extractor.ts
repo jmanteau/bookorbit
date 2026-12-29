@@ -1,23 +1,19 @@
-import { extractCb7Cover } from '../lib/cover-cb7';
-import { extractCbrCover } from '../lib/cover-cbr';
-import { extractCbzCover } from '../lib/cover-cbz';
-import { extractCb7Metadata, extractCbrMetadata, extractCbzMetadata } from '../lib/cbz-metadata';
+import {
+  extractCb7MetadataAndCover,
+  extractCbrMetadataAndCover,
+  extractCbzMetadataAndCover,
+  type ComicMetadataAndCover,
+} from '../lib/comic-single-pass';
 import { parseBookFilename } from '../lib/filename-parser';
 import { detectComicContainerFormat } from '../../../common/comic-format-detect';
 import type { FormatExtractOptions, FormatExtractor, ParsedBookData } from './format-extractor.interface';
 
 type ComicFormat = 'cbz' | 'cbr' | 'cb7';
 
-const metadataExtractors: Record<ComicFormat, (path: string) => ReturnType<typeof extractCbzMetadata>> = {
-  cbz: extractCbzMetadata,
-  cbr: extractCbrMetadata,
-  cb7: extractCb7Metadata,
-};
-
-const coverExtractors: Record<ComicFormat, (path: string) => Promise<Buffer | null>> = {
-  cbz: extractCbzCover,
-  cbr: extractCbrCover,
-  cb7: extractCb7Cover,
+const combinedExtractors: Record<ComicFormat, (path: string, includeCover: boolean) => Promise<ComicMetadataAndCover>> = {
+  cbz: extractCbzMetadataAndCover,
+  cbr: extractCbrMetadataAndCover,
+  cb7: extractCb7MetadataAndCover,
 };
 
 export class ComicFormatExtractor implements FormatExtractor {
@@ -25,10 +21,7 @@ export class ComicFormatExtractor implements FormatExtractor {
 
   async extract(absolutePath: string, options?: FormatExtractOptions): Promise<ParsedBookData | null> {
     const actualFormat = await detectComicContainerFormat(absolutePath, this.format);
-    const [comicMetadata, cover] = await Promise.all([
-      metadataExtractors[actualFormat](absolutePath),
-      options?.cover === false ? null : coverExtractors[actualFormat](absolutePath).catch(() => null),
-    ]);
+    const { metadata: comicMetadata, cover } = await combinedExtractors[actualFormat](absolutePath, options?.cover !== false);
 
     const fb = parseBookFilename(absolutePath);
     return {
