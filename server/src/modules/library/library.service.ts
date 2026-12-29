@@ -37,6 +37,7 @@ import { UpdateLibraryDto } from './dto/update-library.dto';
 import {
   DEFAULT_LIBRARY_ADDED_AT_SOURCE,
   DEFAULT_LIBRARY_COVER_ASPECT_RATIO,
+  DEFAULT_LIBRARY_EXCLUDE_PATTERNS,
   DEFAULT_LIBRARY_ORGANIZATION_MODE,
   LIBRARY_METADATA_PRECEDENCE_DEFAULT,
 } from './library.constants';
@@ -193,7 +194,7 @@ export class LibraryService {
       allowedFormats: dto.allowedFormats ?? [],
       organizationMode: dto.organizationMode ?? DEFAULT_LIBRARY_ORGANIZATION_MODE,
       addedAtSource: dto.addedAtSource ?? DEFAULT_LIBRARY_ADDED_AT_SOURCE,
-      excludePatterns: dto.excludePatterns ?? [],
+      excludePatterns: dto.excludePatterns ?? [...DEFAULT_LIBRARY_EXCLUDE_PATTERNS],
       coverAspectRatio: dto.coverAspectRatio ?? DEFAULT_LIBRARY_COVER_ASPECT_RATIO,
       readingThreshold: dto.readingThreshold ?? 0.25,
       markAsFinishedPercentComplete: dto.markAsFinishedPercentComplete ?? 98,
