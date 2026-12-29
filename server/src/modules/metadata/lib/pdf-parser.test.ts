@@ -36,7 +36,7 @@ import { PDFDocument } from 'pdf-lib';
 
 import { extractPdfCover } from './pdf-cover';
 import { extractPopplerPdfMetadata } from './pdf-poppler-metadata';
-import { parsePdfFile, PDF_BUFFER_WARNING_BYTES, type PdfParsed } from './pdf-parser';
+import { parsePdfFile, PDF_BUFFER_WARNING_BYTES, PDF_TIMEOUT_BUFFER_SKIP_BYTES, type PdfParsed } from './pdf-parser';
 import { parsePdfFileInWorker } from './pdf-parse-worker-runner';
 import { readPdfIsbnHits } from './pdf-isbn-scan';
 import { extractXmpXml, parseXmp } from './pdf-xmp-reader';
@@ -552,5 +552,152 @@ describe('parsePdfFile', () => {
         errorMessage: 'invalid pdf',
       }),
     );
+  });
+
+  it('uses Poppler on disk for large PDFs without buffering or spawning the worker', async () => {
+    mockStat.mockResolvedValue({ size: PDF_BUFFER_WARNING_BYTES * 8 } as never);
+    mockExtractPopplerPdfMetadata.mockResolvedValue({
+      title: 'Large Comic',
+      author: 'Artist One; Artist Two',
+      subject: 'Synopsis',
+      keywords: 'comic, bd',
+      creator: null,
+      producer: null,
+      pageCount: 144,
+      xmpXml: null,
+    });
+    mockReadPdfIsbnHits.mockResolvedValue([labeledHit('9780306406157')]);
+    const onWarning = vi.fn();
+
+    const parsed = await parsePdfFile('/books/large-comic.pdf', { extractCover: true, onWarning });
+
+    expect(mockExtractPopplerPdfMetadata).toHaveBeenCalledWith('/books/large-comic.pdf');
+    expect(mockParsePdfFileInWorker).not.toHaveBeenCalled();
+    expect(mockReadFile).not.toHaveBeenCalled();
+    expect(mockPdfLoad).not.toHaveBeenCalled();
+    expect(onWarning).not.toHaveBeenCalled();
+    expect(mockReadPdfIsbnHits).toHaveBeenCalledWith('/books/large-comic.pdf', 144);
+    expect(mockExtractPdfCover).toHaveBeenCalledWith('/books/large-comic.pdf');
+    expect(parsed).toEqual(
+      expect.objectContaining({
+        title: 'Large Comic',
+        authors: [
+          { name: 'Artist One', sortName: null },
+          { name: 'Artist Two', sortName: null },
+        ],
+        description: 'Synopsis',
+        tags: ['comic', 'bd'],
+        isbn13: '9780306406157',
+        pageCount: 144,
+        coverBuffer: Buffer.from([0xff, 0xd8, 0xff]),
+      }),
+    );
+  });
+
+  it('prefers Poppler XMP metadata on large PDFs and skips ISBN page scanning when XMP has an ISBN', async () => {
+    mockStat.mockResolvedValue({ size: PDF_BUFFER_WARNING_BYTES * 4 } as never);
+    mockExtractPopplerPdfMetadata.mockResolvedValue({
+      title: 'Info Title',
+      author: null,
+      subject: null,
+      keywords: null,
+      creator: 'bookorbit',
+      producer: 'Legacy Publisher',
+      pageCount: 200,
+      xmpXml: '<xmp/>',
+    });
+    mockParseXmp.mockReturnValue({
+      title: 'XMP Large Title',
+      subtitle: null,
+      description: 'XMP Synopsis',
+      publisher: null,
+      publishedYear: 2024,
+      language: 'fr',
+      authors: [{ name: 'XMP Author', sortName: null }],
+      genres: ['Graphic Novel'],
+      tags: ['series'],
+      isbn10: null,
+      isbn13: '9781635766264',
+      seriesName: null,
+      seriesIndex: null,
+      rating: null,
+      pageCount: null,
+      googleBooksId: null,
+      goodreadsId: null,
+      amazonId: null,
+      hardcoverId: null,
+      hardcoverEditionId: null,
+      openLibraryId: null,
+      ranobedbId: null,
+      itunesId: null,
+    });
+
+    const parsed = await parsePdfFile('/books/large-xmp.pdf', { scanIsbn: true });
+
+    expect(mockParsePdfFileInWorker).not.toHaveBeenCalled();
+    expect(mockReadPdfIsbnHits).not.toHaveBeenCalled();
+    expect(parsed).toEqual(
+      expect.objectContaining({
+        title: 'XMP Large Title',
+        publisher: null,
+        pageCount: null,
+        isbn13: '9781635766264',
+        language: 'fr',
+      }),
+    );
+  });
+
+  it('falls back to the large PDF worker when Poppler fails', async () => {
+    mockStat.mockResolvedValue({ size: PDF_BUFFER_WARNING_BYTES + 10 } as never);
+    mockExtractPopplerPdfMetadata.mockRejectedValue(new Error('pdfinfo missing'));
+    const onWarning = vi.fn();
+
+    const parsed = await parsePdfFile('/books/large-fallback.pdf', { onWarning });
+
+    expect(parsed).toEqual(expect.objectContaining({ title: 'Worker Title' }));
+    expect(onWarning).toHaveBeenCalledWith(expect.objectContaining({ code: 'buffered-large-pdf' }));
+    expect(mockParsePdfFileInWorker).toHaveBeenCalledWith({
+      absolutePath: '/books/large-fallback.pdf',
+      extractCover: false,
+      scanIsbn: true,
+    });
+  });
+
+  it('falls back to the large PDF worker when Poppler returns no usable metadata', async () => {
+    mockStat.mockResolvedValue({ size: PDF_BUFFER_WARNING_BYTES + 10 } as never);
+    mockExtractPopplerPdfMetadata.mockResolvedValue({
+      title: null,
+      author: null,
+      subject: null,
+      keywords: null,
+      creator: null,
+      producer: null,
+      pageCount: null,
+      xmpXml: null,
+    });
+    const onWarning = vi.fn();
+
+    const parsed = await parsePdfFile('/books/large-empty.pdf', { onWarning });
+
+    expect(parsed).toEqual(expect.objectContaining({ title: 'Worker Title' }));
+    expect(onWarning).toHaveBeenCalledWith(expect.objectContaining({ code: 'buffered-large-pdf' }));
+    expect(mockParsePdfFileInWorker).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not fall back to buffering huge PDFs in memory when Poppler times out', async () => {
+    mockStat.mockResolvedValue({ size: PDF_TIMEOUT_BUFFER_SKIP_BYTES } as never);
+    const timeoutErr = Object.assign(new Error('Command failed: pdfinfo'), { killed: true, signal: 'SIGKILL' });
+    mockExtractPopplerPdfMetadata.mockRejectedValue(timeoutErr);
+    const onWarning = vi.fn();
+
+    await expect(parsePdfFile('/books/huge-timeout.pdf', { onWarning })).resolves.toBeNull();
+    expect(mockParsePdfFileInWorker).not.toHaveBeenCalled();
+    expect(onWarning).toHaveBeenCalledWith(
+      expect.objectContaining({
+        code: 'parse-failed',
+        absolutePath: '/books/huge-timeout.pdf',
+      }),
+    );
+    expect(onWarning).not.toHaveBeenCalledWith(expect.objectContaining({ code: 'buffered-large-pdf' }));
   });
 });
