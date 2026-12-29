@@ -1,7 +1,9 @@
 import { isTransientRegexFailure, RegexMetadataService } from '../metadata/regex/regex-metadata.service';
 import type { RegexMetadataConfig, RegexMetadataPreview } from '@bookorbit/types';
-import { ConflictException, Injectable, Logger, NotFoundException, OnApplicationBootstrap, Optional } from '@nestjs/common';
+import { ConflictException, Inject, Injectable, Logger, NotFoundException, OnApplicationBootstrap, Optional } from '@nestjs/common';
+import type { ConfigType } from '@nestjs/config';
 import { createHash } from 'crypto';
+import { scannerConfig } from '../../config/config';
 import { mapWithConcurrency, pipelineWithConcurrency } from '../../common/utils/batch.utils';
 import { sanitizeLogValue } from '../../common/utils/log-sanitize.utils';
 import { seriesUnitsApplyToPath } from '../../common/utils/series-unit.utils';
@@ -332,6 +334,7 @@ const SCAN_HISTORY_LIMIT = 10;
 @Injectable()
 export class ScannerService implements OnApplicationBootstrap {
   private readonly logger = new Logger(ScannerService.name);
+  private readonly fullScanReadConcurrency: number;
 
   constructor(
     private readonly scannerRepo: ScannerRepository,
@@ -347,7 +350,10 @@ export class ScannerService implements OnApplicationBootstrap {
     @Optional() private readonly autoFetchOrchestrator?: BookMetadataFetchOrchestratorService,
     @Optional() private readonly achievementEvents?: AchievementEventsService,
     @Optional() private readonly coverReconciler?: CoverSlotReconciler,
-  ) {}
+    @Optional() @Inject(scannerConfig.KEY) scanCfg?: ConfigType<typeof scannerConfig>,
+  ) {
+    this.fullScanReadConcurrency = scanCfg?.readConcurrency ?? FULL_SCAN_BOOK_READ_CONCURRENCY;
+  }
 
   /**
    * Most recent scan per library, keyed by library id. Exposed here rather than on the repository
@@ -1167,7 +1173,7 @@ export class ScannerService implements OnApplicationBootstrap {
     if (!updated) return;
 
     const files = await this.scannerRepo.findBookFilesByBookId(bookId);
-    const sources = await mapWithConcurrency(files, FULL_SCAN_BOOK_READ_CONCURRENCY, (file) => this.resolveRegisteredSource(file, libraryId, roots));
+    const sources = await mapWithConcurrency(files, this.fullScanReadConcurrency, (file) => this.resolveRegisteredSource(file, libraryId, roots));
     if (sources.some((source) => source === null)) return;
     const registered = storedFilesAsRegistered(files);
     const changed = registered.find((file) => file.fileId === fileId);
@@ -2004,7 +2010,7 @@ export class ScannerService implements OnApplicationBootstrap {
 
       await pipelineWithConcurrency(
         candidates,
-        FULL_SCAN_BOOK_READ_CONCURRENCY,
+        this.fullScanReadConcurrency,
         (candidate) =>
           this.registerCandidate(candidate, libraryId, libraryFolderId, maps, formatPriority, addedAtSource, isFirstScan, candidateFolderPaths),
         async (registered, _candidate, index) => {

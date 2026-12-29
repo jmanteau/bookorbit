@@ -1,5 +1,7 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
+import type { ConfigType } from '@nestjs/config';
 import type { BookIsbnCandidates, CoverMedium } from '@bookorbit/types';
+import { scannerConfig } from '../../config/config';
 import { DjvuDocumentService } from '../djvu/djvu-document.service';
 
 import { sanitizeLogValue } from '../../common/utils/log-sanitize.utils';
@@ -35,7 +37,10 @@ export class MetadataExtractionService {
   private readonly logger = new Logger(MetadataExtractionService.name);
   private readonly extractors: ReadonlyMap<string, FormatExtractor>;
 
-  constructor(private readonly djvu: DjvuDocumentService) {
+  constructor(
+    private readonly djvu: DjvuDocumentService,
+    @Optional() @Inject(scannerConfig.KEY) scanCfg?: ConfigType<typeof scannerConfig>,
+  ) {
     const audio = new AudioFormatExtractor();
     const mobi = new MobiFormatExtractor();
     const epub = new EpubFormatExtractor();
@@ -43,7 +48,14 @@ export class MetadataExtractionService {
       ['epub', epub],
       ['kepub', epub],
       ['opf', new OpfFormatExtractor()],
-      ['pdf', new PdfFormatExtractor({ extractCover: true, onWarning: (warning) => this.logPdfParseWarning(warning) })],
+      [
+        'pdf',
+        new PdfFormatExtractor({
+          extractCover: true,
+          scanIsbn: scanCfg?.pdfScanIsbn ?? true,
+          onWarning: (warning) => this.logPdfParseWarning(warning),
+        }),
+      ],
       ['mobi', mobi],
       ['azw3', mobi],
       ['azw', mobi],

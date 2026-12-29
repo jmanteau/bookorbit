@@ -21,6 +21,7 @@ import {
   oidcRuntimeConfig,
   readAloudConfig,
   bulkRunsConfig,
+  scannerConfig,
   storageConfig,
 } from './config/config';
 import { validateEnv } from './config/env.validation';
@@ -149,6 +150,7 @@ import { BulkRunsModule } from './modules/bulk-runs/bulk-runs.module';
         readAloudConfig,
         bulkRunsConfig,
         audioToolsConfig,
+        scannerConfig,
       ],
     }),
     ScheduleModule.forRoot(),
