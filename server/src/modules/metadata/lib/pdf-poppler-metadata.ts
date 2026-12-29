@@ -54,18 +54,41 @@ async function runPdfInfo(args: string[]): Promise<string> {
   return stdout;
 }
 
-export async function extractPopplerPdfMetadata(absolutePath: string): Promise<PopplerPdfMetadata | null> {
-  const [infoResult, xmpResult] = await Promise.allSettled([runPdfInfo([absolutePath]), runPdfInfo(['-meta', absolutePath])]);
+function hasNoMetadataStream(output: string): boolean {
+  return /^Metadata\s+Stream:\s*no\s*$/im.test(output);
+}
 
-  if (infoResult.status === 'rejected' && xmpResult.status === 'rejected') {
-    throw infoResult.reason instanceof Error ? infoResult.reason : new Error(String(infoResult.reason));
+export async function extractPopplerPdfMetadata(absolutePath: string): Promise<PopplerPdfMetadata | null> {
+  let infoOutput: string | null = null;
+  let infoError: unknown = null;
+
+  try {
+    infoOutput = await runPdfInfo([absolutePath]);
+  } catch (error) {
+    infoError = error;
   }
 
-  const info = infoResult.status === 'fulfilled' ? parsePdfInfoOutput(infoResult.value) : parsePdfInfoOutput('');
-  const xmpXml = xmpResult.status === 'fulfilled' ? cleanXmp(xmpResult.value) : null;
+  // Modern Poppler prints `Metadata Stream: no` when no XMP packet exists, so skip the second
+  // `pdfinfo -meta` subprocess on scanned PDFs.
+  if (infoOutput !== null && hasNoMetadataStream(infoOutput)) {
+    return {
+      ...parsePdfInfoOutput(infoOutput),
+      xmpXml: null,
+    };
+  }
+
+  let xmpXml: string | null = null;
+  try {
+    xmpXml = cleanXmp(await runPdfInfo(['-meta', absolutePath]));
+  } catch (xmpError) {
+    if (infoOutput === null) {
+      const err = infoError ?? xmpError;
+      throw err instanceof Error ? err : new Error(String(err));
+    }
+  }
 
   return {
-    ...info,
+    ...parsePdfInfoOutput(infoOutput ?? ''),
     xmpXml,
   };
 }

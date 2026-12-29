@@ -165,6 +165,8 @@ const envSchema = z.object({
     .transform((val) => val.trim().toLowerCase())
     .pipe(z.enum(['builtin', 'ffprobe']))
     .optional(),
+  SCANNER_READ_CONCURRENCY: z.coerce.number().int().positive().max(16).optional(),
+  PDF_SCAN_ISBN: booleanEnvFlag('PDF_SCAN_ISBN'),
 });
 
 export function validateEnv(config: Record<string, unknown>) {

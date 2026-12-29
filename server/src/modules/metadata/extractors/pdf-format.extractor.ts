@@ -2,15 +2,16 @@ import { parseBookFilename } from '../lib/filename-parser';
 import { parsePdfFile, type PdfParseOptions } from '../lib/pdf-parser';
 import type { FormatExtractOptions, FormatExtractor, ParsedBookData } from './format-extractor.interface';
 
-type PdfFormatExtractorOptions = Pick<PdfParseOptions, 'extractCover' | 'onWarning'>;
+type PdfFormatExtractorOptions = Pick<PdfParseOptions, 'extractCover' | 'scanIsbn' | 'onWarning'>;
 
 export class PdfFormatExtractor implements FormatExtractor {
   constructor(private readonly options: PdfFormatExtractorOptions = {}) {}
 
   async extract(absolutePath: string, options?: FormatExtractOptions): Promise<ParsedBookData | null> {
+    const defaultScanIsbn = this.options.scanIsbn !== false;
     const pdf = await parsePdfFile(absolutePath, {
       extractCover: this.options.extractCover === true && options?.cover !== false,
-      scanIsbn: options?.isbn !== false,
+      scanIsbn: options?.isbn !== undefined ? options.isbn : defaultScanIsbn,
       onWarning: this.options.onWarning,
     });
     if (!pdf) return null;
