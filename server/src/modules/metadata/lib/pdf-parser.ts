@@ -59,6 +59,8 @@ export interface PdfParseOptions {
 }
 
 export const PDF_BUFFER_WARNING_BYTES = 25 * 1024 * 1024;
+/** Above this size, a Poppler timeout must not escalate into buffering the entire PDF in memory. */
+export const PDF_TIMEOUT_BUFFER_SKIP_BYTES = 100 * 1024 * 1024;
 
 function clean(value: string | undefined): string | null {
   if (!value) return null;
@@ -81,10 +83,134 @@ function createLargeBufferWarning(absolutePath: string, sizeBytes: number): PdfP
   };
 }
 
+interface PdfMetadataFields {
+  xmpXml: string | null;
+  infoTitle: string | null;
+  infoAuthorRaw: string | null;
+  infoCreator: string | null;
+  infoProducer: string | null;
+  infoSubject: string | null;
+  infoKeywords: string[];
+  nativePageCount: number | null;
+}
+
+function hasUsablePopplerMetadata(metadata: PopplerPdfMetadata): boolean {
+  return (
+    metadata.pageCount !== null ||
+    metadata.xmpXml !== null ||
+    metadata.title !== null ||
+    metadata.author !== null ||
+    metadata.subject !== null ||
+    metadata.keywords !== null ||
+    metadata.creator !== null ||
+    metadata.producer !== null
+  );
+}
+
+function isTimeoutError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const err = error as { killed?: boolean; signal?: string | null; code?: string };
+  return err.killed === true || err.signal === 'SIGKILL' || err.signal === 'SIGTERM' || err.code === 'ETIMEDOUT';
+}
+
+async function tryParseLargePdfWithPoppler(absolutePath: string, sizeBytes: number, options: PdfParseOptions): Promise<PdfParsed | null> {
+  let popplerMetadata: PopplerPdfMetadata | null;
+  try {
+    popplerMetadata = await extractPopplerPdfMetadata(absolutePath);
+  } catch (error) {
+    if (sizeBytes >= PDF_TIMEOUT_BUFFER_SKIP_BYTES && isTimeoutError(error)) {
+      throw error;
+    }
+    return null;
+  }
+
+  if (!popplerMetadata || !hasUsablePopplerMetadata(popplerMetadata)) {
+    return null;
+  }
+
+  return finalizePdfParsed(
+    absolutePath,
+    {
+      xmpXml: popplerMetadata.xmpXml,
+      infoTitle: popplerMetadata.title,
+      infoAuthorRaw: popplerMetadata.author,
+      infoCreator: popplerMetadata.creator,
+      infoProducer: popplerMetadata.producer,
+      infoSubject: popplerMetadata.subject,
+      infoKeywords: splitPdfInfoList(popplerMetadata.keywords),
+      nativePageCount: popplerMetadata.pageCount,
+    },
+    options,
+  );
+}
+
+async function finalizePdfParsed(absolutePath: string, fields: PdfMetadataFields, options: PdfParseOptions): Promise<PdfParsed> {
+  const xmp: XmpParsed | null = fields.xmpXml ? parseXmp(fields.xmpXml) : null;
+  const hasXmp = xmp !== null;
+
+  const isBookorbitInfo = fields.infoCreator === BOOKORBIT_NS_PREFIX;
+  const infoAuthors = splitPdfInfoList(fields.infoAuthorRaw).map((name) => ({ name, sortName: null }));
+
+  // With no ISBN in the XMP, the one ISBN the first and last pages print, if they print exactly one.
+  const isbn =
+    xmp?.isbn10 || xmp?.isbn13
+      ? { isbn10: xmp.isbn10 ?? null, isbn13: xmp.isbn13 ?? null }
+      : options.scanIsbn === false
+        ? { isbn10: null, isbn13: null }
+        : pickSingleIsbn((await readPdfIsbnHits(absolutePath, fields.nativePageCount)) ?? []);
+
+  let coverBuffer: Buffer | null = null;
+  if (options.extractCover === true) {
+    try {
+      coverBuffer = await extractPdfCover(absolutePath);
+    } catch (error) {
+      options.onWarning?.(createWarning('cover-extraction-failed', absolutePath, error));
+    }
+  }
+
+  return {
+    title: hasXmp ? xmp.title : fields.infoTitle,
+    subtitle: xmp?.subtitle ?? null,
+    authors: hasXmp ? xmp.authors : infoAuthors,
+    description: hasXmp ? xmp.description : fields.infoSubject,
+    publisher: hasXmp ? (xmp.publisher ?? null) : isBookorbitInfo ? fields.infoProducer : null,
+    publishedDate: xmp?.publishedDate ?? null,
+    publishedYear: xmp?.publishedYear ?? null,
+    language: xmp?.language ?? null,
+    genres: xmp?.genres?.length ? xmp.genres : [],
+    // Info Dict keywords are genres+tags mixed; only use as tags when XMP is absent.
+    tags: hasXmp ? xmp.tags : fields.infoKeywords,
+    isbn10: isbn.isbn10,
+    isbn13: isbn.isbn13,
+    seriesName: xmp?.seriesName ?? null,
+    seriesIndex: xmp?.seriesIndex ?? null,
+    rating: xmp?.rating ?? null,
+    pageCount: hasXmp ? (xmp.pageCount ?? (xmp.pageCountCleared || isBookorbitInfo ? null : fields.nativePageCount)) : fields.nativePageCount,
+    googleBooksId: xmp?.googleBooksId ?? null,
+    goodreadsId: xmp?.goodreadsId ?? null,
+    amazonId: xmp?.amazonId ?? null,
+    hardcoverId: xmp?.hardcoverId ?? null,
+    hardcoverEditionId: xmp?.hardcoverEditionId ?? null,
+    openLibraryId: xmp?.openLibraryId ?? null,
+    ranobedbId: xmp?.ranobedbId ?? null,
+    koboId: xmp?.koboId ?? null,
+    lubimyczytacId: xmp?.lubimyczytacId ?? null,
+    aladinId: xmp?.aladinId ?? null,
+    itunesId: xmp?.itunesId ?? null,
+    coverBuffer,
+  };
+}
+
 export async function parsePdfFile(absolutePath: string, options: PdfParseOptions = {}): Promise<PdfParsed | null> {
   try {
     const fileStats = await stat(absolutePath);
     if (fileStats.size >= PDF_BUFFER_WARNING_BYTES) {
+      // Read large PDFs via Poppler on disk first so multi-hundred-MB comics do not blow the container memory limit.
+      const popplerParsed = await tryParseLargePdfWithPoppler(absolutePath, fileStats.size, options);
+      if (popplerParsed !== null) {
+        return popplerParsed;
+      }
+
       options.onWarning?.(createLargeBufferWarning(absolutePath, fileStats.size));
       const result = await parsePdfFileInWorker({
         absolutePath,
@@ -119,68 +245,20 @@ export async function parsePdfBuffer(absolutePath: string, buf: Buffer, options:
   }
 
   // XMP is the authoritative source; Info Dictionary is fallback-only.
-  const xmpXml = popplerMetadata?.xmpXml ?? (isEncrypted ? null : extractXmpXml(doc));
-  const xmp: XmpParsed | null = xmpXml ? parseXmp(xmpXml) : null;
-  const hasXmp = xmp !== null;
-
   const canTrustPdfLibInfo = !isEncrypted || popplerMetadata !== null;
-  const infoTitle = popplerMetadata ? popplerMetadata.title : canTrustPdfLibInfo ? clean(doc.getTitle()) : null;
-  const infoAuthorRaw = popplerMetadata ? popplerMetadata.author : canTrustPdfLibInfo ? clean(doc.getAuthor()) : null;
-  const infoCreator = popplerMetadata ? popplerMetadata.creator : canTrustPdfLibInfo ? clean(doc.getCreator()) : null;
-  const infoProducer = popplerMetadata ? popplerMetadata.producer : canTrustPdfLibInfo ? clean(doc.getProducer()) : null;
-  const infoSubject = popplerMetadata ? popplerMetadata.subject : canTrustPdfLibInfo ? clean(doc.getSubject()) : null;
-  const infoKeywords = splitPdfInfoList(popplerMetadata ? popplerMetadata.keywords : canTrustPdfLibInfo ? clean(doc.getKeywords()) : null);
-  const isBookorbitInfo = infoCreator === BOOKORBIT_NS_PREFIX;
-  const infoAuthors = splitPdfInfoList(infoAuthorRaw).map((name) => ({ name, sortName: null }));
 
-  // With no ISBN in the XMP, the one ISBN the first and last pages print, if they print exactly one.
-  const isbn =
-    xmp?.isbn10 || xmp?.isbn13
-      ? { isbn10: xmp.isbn10 ?? null, isbn13: xmp.isbn13 ?? null }
-      : options.scanIsbn === false
-        ? { isbn10: null, isbn13: null }
-        : pickSingleIsbn((await readPdfIsbnHits(absolutePath, popplerMetadata?.pageCount ?? doc.getPageCount())) ?? []);
-
-  let coverBuffer: Buffer | null = null;
-  if (options.extractCover === true) {
-    try {
-      coverBuffer = await extractPdfCover(absolutePath);
-    } catch (error) {
-      options.onWarning?.(createWarning('cover-extraction-failed', absolutePath, error));
-    }
-  }
-
-  return {
-    title: hasXmp ? xmp.title : infoTitle,
-    subtitle: xmp?.subtitle ?? null,
-    authors: hasXmp ? xmp.authors : infoAuthors,
-    description: hasXmp ? xmp.description : infoSubject,
-    publisher: hasXmp ? (xmp.publisher ?? null) : isBookorbitInfo ? infoProducer : null,
-    publishedDate: xmp?.publishedDate ?? null,
-    publishedYear: xmp?.publishedYear ?? null,
-    language: xmp?.language ?? null,
-    genres: xmp?.genres?.length ? xmp.genres : [],
-    // Info Dict keywords are genres+tags mixed; only use as tags when XMP is absent.
-    tags: hasXmp ? xmp.tags : infoKeywords,
-    isbn10: isbn.isbn10,
-    isbn13: isbn.isbn13,
-    seriesName: xmp?.seriesName ?? null,
-    seriesIndex: xmp?.seriesIndex ?? null,
-    rating: xmp?.rating ?? null,
-    pageCount: hasXmp
-      ? (xmp.pageCount ?? (xmp.pageCountCleared || isBookorbitInfo ? null : (popplerMetadata?.pageCount ?? doc.getPageCount())))
-      : (popplerMetadata?.pageCount ?? doc.getPageCount()),
-    googleBooksId: xmp?.googleBooksId ?? null,
-    goodreadsId: xmp?.goodreadsId ?? null,
-    amazonId: xmp?.amazonId ?? null,
-    hardcoverId: xmp?.hardcoverId ?? null,
-    hardcoverEditionId: xmp?.hardcoverEditionId ?? null,
-    openLibraryId: xmp?.openLibraryId ?? null,
-    ranobedbId: xmp?.ranobedbId ?? null,
-    koboId: xmp?.koboId ?? null,
-    lubimyczytacId: xmp?.lubimyczytacId ?? null,
-    aladinId: xmp?.aladinId ?? null,
-    itunesId: xmp?.itunesId ?? null,
-    coverBuffer,
-  };
+  return finalizePdfParsed(
+    absolutePath,
+    {
+      xmpXml: popplerMetadata?.xmpXml ?? (isEncrypted ? null : extractXmpXml(doc)),
+      infoTitle: popplerMetadata ? popplerMetadata.title : canTrustPdfLibInfo ? clean(doc.getTitle()) : null,
+      infoAuthorRaw: popplerMetadata ? popplerMetadata.author : canTrustPdfLibInfo ? clean(doc.getAuthor()) : null,
+      infoCreator: popplerMetadata ? popplerMetadata.creator : canTrustPdfLibInfo ? clean(doc.getCreator()) : null,
+      infoProducer: popplerMetadata ? popplerMetadata.producer : canTrustPdfLibInfo ? clean(doc.getProducer()) : null,
+      infoSubject: popplerMetadata ? popplerMetadata.subject : canTrustPdfLibInfo ? clean(doc.getSubject()) : null,
+      infoKeywords: splitPdfInfoList(popplerMetadata ? popplerMetadata.keywords : canTrustPdfLibInfo ? clean(doc.getKeywords()) : null),
+      nativePageCount: popplerMetadata?.pageCount ?? doc.getPageCount(),
+    },
+    options,
+  );
 }
