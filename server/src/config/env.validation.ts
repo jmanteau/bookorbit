@@ -167,6 +167,11 @@ const envSchema = z.object({
     .optional(),
   SCANNER_READ_CONCURRENCY: z.coerce.number().int().positive().max(16).optional(),
   PDF_SCAN_ISBN: booleanEnvFlag('PDF_SCAN_ISBN'),
+  PDF_RENDERER: z
+    .string()
+    .transform((val) => val.trim().toLowerCase())
+    .pipe(z.enum(['poppler', 'mutool']))
+    .optional(),
 });
 
 export function validateEnv(config: Record<string, unknown>) {

@@ -2,7 +2,7 @@ import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { ConfigType } from '@nestjs/config';
 import type { BookIsbnCandidates, CoverMedium } from '@bookorbit/types';
 import { ComicWasmWorkerPool } from '../../common/comic-wasm-worker-pool';
-import { scannerConfig } from '../../config/config';
+import { pdfToolsConfig, scannerConfig } from '../../config/config';
 import { DjvuDocumentService } from '../djvu/djvu-document.service';
 
 import { sanitizeLogValue } from '../../common/utils/log-sanitize.utils';
@@ -37,12 +37,15 @@ export interface MetadataExtractionResult {
 export class MetadataExtractionService {
   private readonly logger = new Logger(MetadataExtractionService.name);
   private readonly extractors: ReadonlyMap<string, FormatExtractor>;
+  private readonly pdfCoverRenderer: 'poppler' | 'mutool' | undefined;
 
   constructor(
     private readonly djvu: DjvuDocumentService,
     @Optional() @Inject(scannerConfig.KEY) scanCfg?: ConfigType<typeof scannerConfig>,
     @Optional() private readonly wasmPool?: ComicWasmWorkerPool,
+    @Optional() @Inject(pdfToolsConfig.KEY) pdfCfg?: ConfigType<typeof pdfToolsConfig>,
   ) {
+    this.pdfCoverRenderer = pdfCfg?.renderer === 'mutool' ? 'mutool' : undefined;
     const audio = new AudioFormatExtractor();
     const mobi = new MobiFormatExtractor();
     const epub = new EpubFormatExtractor();
@@ -55,6 +58,7 @@ export class MetadataExtractionService {
         new PdfFormatExtractor({
           extractCover: true,
           scanIsbn: scanCfg?.pdfScanIsbn ?? true,
+          coverRenderer: this.pdfCoverRenderer,
           onWarning: (warning) => this.logPdfParseWarning(warning),
         }),
       ],
@@ -116,7 +120,9 @@ export class MetadataExtractionService {
     const metadata = await this.extract(absolutePath, format);
     if (metadata) return { metadata, cover: metadata.cover };
 
-    const cover = await extractCover(absolutePath, format);
+    const cover = this.pdfCoverRenderer
+      ? await extractCover(absolutePath, format, { pdfCoverRenderer: this.pdfCoverRenderer })
+      : await extractCover(absolutePath, format);
     return { metadata: null, cover };
   }
 
@@ -132,7 +138,10 @@ export class MetadataExtractionService {
     if (this.wasmPool && (normalized === 'cbr' || normalized === 'cb7')) {
       return this.wasmPool.run({ op: normalized === 'cbr' ? 'cbr-cover' : 'cb7-cover', filePath: absolutePath });
     }
-    return extractCover(absolutePath, normalized === 'kepub' ? 'epub' : normalized);
+    const targetFormat = normalized === 'kepub' ? 'epub' : normalized;
+    return this.pdfCoverRenderer
+      ? extractCover(absolutePath, targetFormat, { pdfCoverRenderer: this.pdfCoverRenderer })
+      : extractCover(absolutePath, targetFormat);
   }
 
   /** The ISBNs printed in a file's front and back pages, for a person to choose between. */

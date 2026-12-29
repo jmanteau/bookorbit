@@ -6,7 +6,7 @@ import { sanitizeLogValue } from '../../../common/utils/log-sanitize.utils';
 import { splitPdfInfoList } from '../../../common/utils/pdf-info.utils';
 import { parsePdfFileInWorker } from './pdf-parse-worker-runner';
 import { pickSingleIsbn } from './isbn-detect';
-import { extractPdfCover } from './pdf-cover';
+import { extractPdfCover, type PdfCoverRenderer } from './pdf-cover';
 import { readPdfIsbnHits } from './pdf-isbn-scan';
 import { extractPopplerPdfMetadata, type PopplerPdfMetadata } from './pdf-poppler-metadata';
 import { extractXmpXml, parseXmp, type XmpParsed } from './pdf-xmp-reader';
@@ -53,6 +53,7 @@ export interface PdfParseWarning {
 
 export interface PdfParseOptions {
   extractCover?: boolean;
+  coverRenderer?: PdfCoverRenderer;
   /** False leaves the pages unread when the metadata names no ISBN. */
   scanIsbn?: boolean;
   onWarning?: (warning: PdfParseWarning) => void;
@@ -162,7 +163,9 @@ async function finalizePdfParsed(absolutePath: string, fields: PdfMetadataFields
   let coverBuffer: Buffer | null = null;
   if (options.extractCover === true) {
     try {
-      coverBuffer = await extractPdfCover(absolutePath);
+      coverBuffer = options.coverRenderer
+        ? await extractPdfCover(absolutePath, { renderer: options.coverRenderer })
+        : await extractPdfCover(absolutePath);
     } catch (error) {
       options.onWarning?.(createWarning('cover-extraction-failed', absolutePath, error));
     }

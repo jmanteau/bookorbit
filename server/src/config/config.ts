@@ -86,6 +86,11 @@ export const scannerConfig = registerAs('scanner', () => ({
   pdfScanIsbn: parseBooleanFlag(process.env.PDF_SCAN_ISBN, true),
 }));
 
+/** External PDF cover renderer. Defaults to Poppler (`pdftoppm`); `mutool` is an opt-in MuPDF backend. */
+export const pdfToolsConfig = registerAs('pdfTools', () => ({
+  renderer: process.env.PDF_RENDERER?.trim().toLowerCase() === 'mutool' ? ('mutool' as const) : ('poppler' as const),
+}));
+
 /** External audio tools. The binaries are looked up on PATH unless an absolute path is given. */
 export const audioToolsConfig = registerAs('audioTools', () => ({
   ffmpegPath: process.env.FFMPEG_PATH?.trim() || 'ffmpeg',
