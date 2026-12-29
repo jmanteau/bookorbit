@@ -12,6 +12,7 @@ const ZIP64_EXTRA_FIELD_ID = 0x0001;
 const UINT32_MAX = 0xffffffff;
 const UINT16_MAX = 0xffff;
 const MAX_EOCD_SEARCH_BYTES = 65_535 + 22;
+const MAX_CENTRAL_DIRECTORY_BYTES = 64 * 1024 * 1024;
 
 /**
  * The most one archive entry may expand to. The sizes in a ZIP header are the sender's word, so a
@@ -46,7 +47,8 @@ export interface CbzZipEntry {
   compressedSize: number;
   uncompressedSize: number;
   localHeaderOffset: number;
-  dataStart: number;
+  /** Resolved lazily from the local file header when the entry is opened or extracted. */
+  dataStart?: number;
 }
 
 export interface CbzZipIndex {
@@ -221,53 +223,78 @@ export async function readCbzZipIndex(filePath: string): Promise<CbzZipIndex | n
     if (!isSafeNonNegativeInteger(fileSize)) return null;
 
     const eocd = await readEocd(fh, fileSize);
-    if (!eocd || !isRangeInside(eocd.cdOffset, eocd.cdSize, fileSize)) return null;
+    if (!eocd || !isRangeInside(eocd.cdOffset, eocd.cdSize, fileSize) || eocd.cdSize > MAX_CENTRAL_DIRECTORY_BYTES) return null;
 
     const entries: CbzZipEntry[] = [];
-    const cdEnd = eocd.cdOffset + eocd.cdSize;
-    let pos = eocd.cdOffset;
+    // Read the entire central directory in one I/O and defer local-header reads until an entry is
+    // actually opened. Avoids O(N) random-offset preads across network shares.
+    const cdBuf = eocd.cdSize === 0 ? Buffer.alloc(0) : await readExactly(fh, eocd.cdOffset, eocd.cdSize);
+    if (!cdBuf) return null;
 
-    while (pos + 46 <= cdEnd) {
-      const fixed = await readExactly(fh, pos, 46);
-      if (!fixed) return null;
-      if (fixed.readUInt32LE(0) !== CDFH_SIG) break;
+    let pos = 0;
+    while (pos + 46 <= cdBuf.length) {
+      if (cdBuf.readUInt32LE(pos) !== CDFH_SIG) break;
 
-      const compression = fixed.readUInt16LE(10);
-      const rawCompressedSize = fixed.readUInt32LE(20);
-      const rawUncompressedSize = fixed.readUInt32LE(24);
-      const fileNameLength = fixed.readUInt16LE(28);
-      const extraLength = fixed.readUInt16LE(30);
-      const commentLength = fixed.readUInt16LE(32);
-      const rawLocalHeaderOffset = fixed.readUInt32LE(42);
-      const variableLength = fileNameLength + extraLength + commentLength;
-      const nextPos = pos + 46 + variableLength;
+      const compression = cdBuf.readUInt16LE(pos + 10);
+      const rawCompressedSize = cdBuf.readUInt32LE(pos + 20);
+      const rawUncompressedSize = cdBuf.readUInt32LE(pos + 24);
+      const fileNameLength = cdBuf.readUInt16LE(pos + 28);
+      const extraLength = cdBuf.readUInt16LE(pos + 30);
+      const commentLength = cdBuf.readUInt16LE(pos + 32);
+      const rawLocalHeaderOffset = cdBuf.readUInt32LE(pos + 42);
+      const variableStart = pos + 46;
+      const nextPos = variableStart + fileNameLength + extraLength + commentLength;
 
-      if (nextPos > cdEnd) return null;
+      if (nextPos > cdBuf.length) return null;
 
-      const variable = await readExactly(fh, pos + 46, variableLength);
-      if (!variable) return null;
-
-      const name = variable.subarray(0, fileNameLength).toString('utf-8');
-      const extra = variable.subarray(fileNameLength, fileNameLength + extraLength);
+      const name = cdBuf.subarray(variableStart, variableStart + fileNameLength).toString('utf-8');
+      const extra = cdBuf.subarray(variableStart + fileNameLength, variableStart + fileNameLength + extraLength);
       const zip64Fields = parseZip64EntryFields(rawCompressedSize, rawUncompressedSize, rawLocalHeaderOffset, extra);
-      if (zip64Fields && isRangeInside(zip64Fields.localHeaderOffset, 30, fileSize)) {
-        const dataStart = await readDataStart(fh, fileSize, zip64Fields.localHeaderOffset);
-        if (dataStart != null && isRangeInside(dataStart, zip64Fields.compressedSize, fileSize)) {
-          entries.push({
-            name,
-            compression,
-            compressedSize: zip64Fields.compressedSize,
-            uncompressedSize: zip64Fields.uncompressedSize,
-            localHeaderOffset: zip64Fields.localHeaderOffset,
-            dataStart,
-          });
-        }
+      if (
+        zip64Fields &&
+        isRangeInside(zip64Fields.localHeaderOffset, 30, fileSize) &&
+        isRangeInside(zip64Fields.localHeaderOffset + 30, zip64Fields.compressedSize, fileSize)
+      ) {
+        entries.push({
+          name,
+          compression,
+          compressedSize: zip64Fields.compressedSize,
+          uncompressedSize: zip64Fields.uncompressedSize,
+          localHeaderOffset: zip64Fields.localHeaderOffset,
+        });
       }
 
       pos = nextPos;
     }
 
     return { entries, comment: eocd.comment };
+  } catch {
+    return null;
+  } finally {
+    await fh?.close();
+  }
+}
+
+async function resolveDataStartOnHandle(fh: FileHandle, fileSize: number, entry: CbzZipEntry): Promise<number | null> {
+  if (entry.dataStart != null) {
+    return isRangeInside(entry.dataStart, entry.compressedSize, fileSize) ? entry.dataStart : null;
+  }
+  const dataStart = await readDataStart(fh, fileSize, entry.localHeaderOffset);
+  if (dataStart == null || !isRangeInside(dataStart, entry.compressedSize, fileSize)) return null;
+  entry.dataStart = dataStart;
+  return dataStart;
+}
+
+/** Resolves and caches an entry's payload offset by reading its 30-byte local file header once. */
+export async function resolveCbzZipEntryDataStart(filePath: string, entry: CbzZipEntry): Promise<number | null> {
+  if (entry.dataStart != null) return entry.dataStart;
+
+  let fh: FileHandle | undefined;
+  try {
+    fh = await open(filePath, 'r');
+    const stat = await fh.stat();
+    if (!isSafeNonNegativeInteger(stat.size)) return null;
+    return await resolveDataStartOnHandle(fh, stat.size, entry);
   } catch {
     return null;
   } finally {
@@ -285,6 +312,9 @@ export function createCbzZipEntryReadStream(filePath: string, entry: CbzZipEntry
   }
   if (entry.compressedSize === 0) {
     return Readable.from(Buffer.alloc(0));
+  }
+  if (entry.dataStart == null) {
+    throw new Error('CBZ ZIP entry dataStart must be resolved before streaming');
   }
 
   const raw = createReadStream(filePath, {
@@ -312,7 +342,12 @@ export async function extractCbzZipEntry(filePath: string, entry: CbzZipEntry, m
   let fh: FileHandle | undefined;
   try {
     fh = await open(filePath, 'r');
-    const payload = await readExactly(fh, entry.dataStart, entry.compressedSize);
+    const stat = await fh.stat();
+    if (!isSafeNonNegativeInteger(stat.size)) return null;
+    const dataStart = await resolveDataStartOnHandle(fh, stat.size, entry);
+    if (dataStart == null) return null;
+
+    const payload = await readExactly(fh, dataStart, entry.compressedSize);
     if (!payload) return null;
     if (entry.compression === 0) return payload;
     try {

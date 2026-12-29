@@ -9,7 +9,13 @@ import { createReadStream } from 'fs';
 import { open } from 'fs/promises';
 import { Readable } from 'stream';
 import { createInflateRaw, deflateRawSync } from 'zlib';
-import { createCbzZipEntryReadStream, extractCbzZipEntry, isSupportedCbzZipCompression, readCbzZipIndex } from './cbz-zip-reader';
+import {
+  createCbzZipEntryReadStream,
+  extractCbzZipEntry,
+  isSupportedCbzZipCompression,
+  readCbzZipIndex,
+  resolveCbzZipEntryDataStart,
+} from './cbz-zip-reader';
 
 const mockOpen = open as MockedFunction<typeof open>;
 const mockCreateReadStream = createReadStream as unknown as MockedFunction<typeof createReadStream>;
@@ -221,9 +227,10 @@ describe('cbz-zip-reader', () => {
     expect(index?.entries[0]).toMatchObject({
       name: '001.jpg',
       localHeaderOffset: localOffset,
-      dataStart: localOffset + local.length,
       compressedSize: entry.data.length,
     });
+    expect(index?.entries[0].dataStart).toBeUndefined();
+    await expect(resolveCbzZipEntryDataStart('/books/large.cbz', index!.entries[0])).resolves.toBe(localOffset + local.length);
     await expect(extractCbzZipEntry('/books/large.cbz', index!.entries[0])).resolves.toEqual(entry.data);
   });
 
@@ -274,6 +281,38 @@ describe('cbz-zip-reader', () => {
 
     expect(index?.entries).toHaveLength(1);
     expect(index?.entries[0].compression).toBe(99);
+  });
+
+  it('reads the central directory in a single read and defers local-header reads', async () => {
+    const specs = Array.from({ length: 120 }, (_, i) => ({
+      name: `pages/${String(i + 1).padStart(3, '0')}.jpg`,
+      data: Buffer.from([i & 0xff, 0xaa, 0xbb]),
+    }));
+    const buf = buildZip(specs);
+    const readSpy = vi.fn((target: Buffer, offset: number, length: number, position: number) => {
+      const slice = buf.subarray(position, position + length);
+      slice.copy(target, offset);
+      return Promise.resolve({ bytesRead: slice.length, buffer: target });
+    });
+    mockOpen.mockResolvedValue({
+      stat: vi.fn().mockResolvedValue({ size: buf.length }),
+      read: readSpy,
+      close: vi.fn().mockResolvedValue(undefined),
+    } as any);
+
+    const index = await readCbzZipIndex('/books/many-pages.cbz');
+
+    expect(index?.entries).toHaveLength(120);
+    // Only 2 reads: EOCD tail + single central directory read (no per-entry local header preads).
+    expect(readSpy).toHaveBeenCalledTimes(2);
+    expect(index?.entries[0].dataStart).toBeUndefined();
+
+    // Resolving one entry reads its local header once and caches dataStart.
+    const firstStart = await resolveCbzZipEntryDataStart('/books/many-pages.cbz', index!.entries[0]);
+    expect(firstStart).toBeGreaterThan(0);
+    expect(readSpy).toHaveBeenCalledTimes(3);
+    await expect(resolveCbzZipEntryDataStart('/books/many-pages.cbz', index!.entries[0])).resolves.toBe(firstStart);
+    expect(readSpy).toHaveBeenCalledTimes(3);
   });
 });
 
