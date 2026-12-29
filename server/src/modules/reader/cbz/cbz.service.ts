@@ -7,7 +7,7 @@ import { extname, join } from 'path';
 import { createExtractorFromFile, UnrarError } from 'node-unrar-js';
 import { imageContentTypeFromPath } from '../../../common/image-content-type';
 import { detectComicContainerFormat } from '../../../common/comic-format-detect';
-import { createCbzZipEntryReadStream, readCbzZipIndex, type CbzZipEntry } from '../../../common/cbz-zip-reader';
+import { createCbzZipEntryReadStream, readCbzZipIndex, resolveCbzZipEntryDataStart, type CbzZipEntry } from '../../../common/cbz-zip-reader';
 import { compareArchiveEntryNames } from '../../../common/archive-entry-sort';
 import { cb7PagePath, extractCb7ToDisk, removeCb7Extraction } from './cb7-disk-extraction';
 
@@ -347,6 +347,10 @@ export class CbzService implements OnModuleDestroy {
         throw new NotFoundException(`Page ${pageIndex} out of range`);
       }
       const entry = entries[pageIndex];
+      const dataStart = await resolveCbzZipEntryDataStart(comic.absolutePath, entry);
+      if (dataStart == null) {
+        throw new UnprocessableEntityException('CBZ archive is unreadable');
+      }
       return { notModified: false, etag, stream: createCbzZipEntryReadStream(comic.absolutePath, entry), mimeType: mimeForExt(entry.name) };
     }
 
