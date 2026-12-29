@@ -13,7 +13,7 @@ import {
   type CoverMedium,
 } from '@bookorbit/types';
 import { randomUUID } from 'crypto';
-import { access, copyFile, cp, link, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'fs/promises';
+import { access, copyFile, link, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, writeFile } from 'fs/promises';
 import { basename, join } from 'path';
 
 import {
@@ -29,6 +29,7 @@ import {
   isExtractedBookCoverFileName,
 } from '../../common/book-cover-storage';
 import { FileLockService } from '../../common/services/file-lock.service';
+import { copyDirectoryWithFallback } from '../../common/utils/dir-copy.utils';
 import { sanitizeLogValue } from '../../common/utils/log-sanitize.utils';
 import { isReadAlongBookFile } from '../../common/utils/primary-file-selection.utils';
 import { generateDisplayCover, generateThumbnail, imageExt, normalizeProgressiveJpeg, openCoverImage, withoutPngText } from '../metadata/lib/cover';
@@ -372,7 +373,7 @@ export class BookCoverStore {
       try {
         await rename(sourceDir, targetDir);
       } catch {
-        await cp(sourceDir, targetDir, { recursive: true });
+        await copyDirectoryWithFallback(sourceDir, targetDir);
       }
       const now = new Date();
       await this.repository.applySlotMutation(
