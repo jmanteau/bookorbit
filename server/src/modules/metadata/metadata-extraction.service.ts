@@ -1,6 +1,7 @@
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import type { ConfigType } from '@nestjs/config';
 import type { BookIsbnCandidates, CoverMedium } from '@bookorbit/types';
+import { ComicWasmWorkerPool } from '../../common/comic-wasm-worker-pool';
 import { scannerConfig } from '../../config/config';
 import { DjvuDocumentService } from '../djvu/djvu-document.service';
 
@@ -40,6 +41,7 @@ export class MetadataExtractionService {
   constructor(
     private readonly djvu: DjvuDocumentService,
     @Optional() @Inject(scannerConfig.KEY) scanCfg?: ConfigType<typeof scannerConfig>,
+    @Optional() private readonly wasmPool?: ComicWasmWorkerPool,
   ) {
     const audio = new AudioFormatExtractor();
     const mobi = new MobiFormatExtractor();
@@ -59,9 +61,9 @@ export class MetadataExtractionService {
       ['mobi', mobi],
       ['azw3', mobi],
       ['azw', mobi],
-      ['cbz', new ComicFormatExtractor('cbz')],
-      ['cbr', new ComicFormatExtractor('cbr')],
-      ['cb7', new ComicFormatExtractor('cb7')],
+      ['cbz', new ComicFormatExtractor('cbz', wasmPool)],
+      ['cbr', new ComicFormatExtractor('cbr', wasmPool)],
+      ['cb7', new ComicFormatExtractor('cb7', wasmPool)],
       ['fb2', new Fb2FormatExtractor()],
     ]);
 
@@ -127,6 +129,9 @@ export class MetadataExtractionService {
     if (medium === 'audio' && normalized === 'epub') return extractEpubAudioCover(absolutePath);
     if (normalized === 'djvu') return this.djvu.extractCover(absolutePath);
     if ((METADATA_AUDIO_FORMATS as readonly string[]).includes(normalized)) return extractAudioCover(absolutePath);
+    if (this.wasmPool && (normalized === 'cbr' || normalized === 'cb7')) {
+      return this.wasmPool.run({ op: normalized === 'cbr' ? 'cbr-cover' : 'cb7-cover', filePath: absolutePath });
+    }
     return extractCover(absolutePath, normalized === 'kepub' ? 'epub' : normalized);
   }
 

@@ -1,3 +1,4 @@
+import { ComicWasmWorkerPool } from '../../../common/comic-wasm-worker-pool';
 import {
   extractCb7MetadataAndCover,
   extractCbrMetadataAndCover,
@@ -17,11 +18,20 @@ const combinedExtractors: Record<ComicFormat, (path: string, includeCover: boole
 };
 
 export class ComicFormatExtractor implements FormatExtractor {
-  constructor(private readonly format: ComicFormat) {}
+  constructor(
+    private readonly format: ComicFormat,
+    private readonly wasmPool?: ComicWasmWorkerPool,
+  ) {}
 
   async extract(absolutePath: string, options?: FormatExtractOptions): Promise<ParsedBookData | null> {
     const actualFormat = await detectComicContainerFormat(absolutePath, this.format);
-    const { metadata: comicMetadata, cover } = await combinedExtractors[actualFormat](absolutePath, options?.cover !== false);
+    const includeCover = options?.cover !== false;
+    const { metadata: comicMetadata, cover } =
+      this.wasmPool && (actualFormat === 'cbr' || actualFormat === 'cb7')
+        ? await this.wasmPool
+            .run({ op: actualFormat === 'cbr' ? 'cbr-scan' : 'cb7-scan', filePath: absolutePath, includeCover })
+            .catch(() => ({ metadata: null, cover: null }))
+        : await combinedExtractors[actualFormat](absolutePath, includeCover);
 
     const fb = parseBookFilename(absolutePath);
     return {

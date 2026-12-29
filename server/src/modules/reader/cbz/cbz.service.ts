@@ -1,10 +1,11 @@
-import { Injectable, NotFoundException, OnModuleDestroy, UnprocessableEntityException } from '@nestjs/common';
+import { Injectable, NotFoundException, OnModuleDestroy, Optional, UnprocessableEntityException } from '@nestjs/common';
 import { createHash } from 'crypto';
 import { createReadStream } from 'fs';
 import { mkdtemp, rm, stat } from 'fs/promises';
 import { tmpdir } from 'os';
 import { extname, join } from 'path';
 import { createExtractorFromFile, UnrarError } from 'node-unrar-js';
+import { ComicWasmWorkerPool } from '../../../common/comic-wasm-worker-pool';
 import { imageContentTypeFromPath } from '../../../common/image-content-type';
 import { detectComicContainerFormat } from '../../../common/comic-format-detect';
 import { createCbzZipEntryReadStream, readCbzZipIndex, resolveCbzZipEntryDataStart, type CbzZipEntry } from '../../../common/cbz-zip-reader';
@@ -125,7 +126,10 @@ export class CbzService implements OnModuleDestroy {
   // Resolved actual format per fileId (magic bytes override stored extension)
   private readonly resolvedFormat = new Map<number, Stamped<ComicFormat>>();
 
-  constructor(private readonly bookService: BookService) {}
+  constructor(
+    private readonly bookService: BookService,
+    @Optional() private readonly wasmPool?: ComicWasmWorkerPool,
+  ) {}
 
   async onModuleDestroy(): Promise<void> {
     const rarDirs = [...this.rarTempDirs];
@@ -216,12 +220,17 @@ export class CbzService implements OnModuleDestroy {
 
     const pages: string[] = [];
     try {
-      const extractor = await createExtractorFromFile({ filepath: filePath });
-      const { fileHeaders } = extractor.getFileList();
-      for (const h of fileHeaders) {
-        if (!h.flags.directory && isImage(h.name) && !isHidden(h.name)) {
-          pages.push(h.name);
+      if (this.wasmPool) {
+        pages.push(...(await this.wasmPool.run({ op: 'cbr-list', filePath })));
+      } else {
+        const extractor = await createExtractorFromFile({ filepath: filePath });
+        const { fileHeaders } = extractor.getFileList();
+        for (const h of fileHeaders) {
+          if (!h.flags.directory && isImage(h.name) && !isHidden(h.name)) {
+            pages.push(h.name);
+          }
         }
+        pages.sort(compareArchiveEntryNames);
       }
     } catch (err) {
       // Some RAR 1.5 archives throw ERAR_BAD_DATA at the end-of-archive
@@ -230,9 +239,9 @@ export class CbzService implements OnModuleDestroy {
       if (!isUnrarError(err) || pages.length === 0) {
         throw isUnrarError(err) ? unreadableCbrArchive(err) : err;
       }
+      pages.sort(compareArchiveEntryNames);
     }
 
-    pages.sort(compareArchiveEntryNames);
     const value = { pages };
     this.rarCache.set(fileId, { stamp, value });
     return value;
@@ -244,12 +253,23 @@ export class CbzService implements OnModuleDestroy {
     const extractedName = `page${extname(pageName)}`;
     let found = false;
     try {
-      const extractor = await createExtractorFromFile({ filepath: filePath, targetPath: tempDir, filenameTransform: () => extractedName });
-      // Pass an array so the extractor stops after the first match and never
-      // hits the malformed end-of-archive marker present in some RAR 1.5 files.
-      const { files } = extractor.extract({ files: [pageName] });
-      for (const file of files) {
-        if (!file.fileHeader.flags.directory) found = true;
+      if (this.wasmPool) {
+        const res = await this.wasmPool.run({
+          op: 'cbr-extract-page',
+          filePath,
+          pageName,
+          targetDir: tempDir,
+          extractedName,
+        });
+        found = res.found;
+      } else {
+        const extractor = await createExtractorFromFile({ filepath: filePath, targetPath: tempDir, filenameTransform: () => extractedName });
+        // Pass an array so the extractor stops after the first match and never
+        // hits the malformed end-of-archive marker present in some RAR 1.5 files.
+        const { files } = extractor.extract({ files: [pageName] });
+        for (const file of files) {
+          if (!file.fileHeader.flags.directory) found = true;
+        }
       }
     } catch (err) {
       await this.removeRarTempDir(tempDir);

@@ -1,12 +1,12 @@
-import { lstat, mkdtemp, readFile, rm } from 'fs/promises';
+import { lstat, mkdtemp, readdir, readFile, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import { extname, join } from 'path';
 import { createExtractorFromFile, UnrarError } from 'node-unrar-js';
 
 import { extractCbzZipEntry, isSupportedCbzZipCompression, readCbzZipIndex } from '../../../common/cbz-zip-reader';
-import { createSevenZipTempId, getSevenZip } from '../../../common/sevenzip';
 import { compareArchiveEntryNames, isArchiveImageFile, isHiddenArchivePath } from './archive-image-utils';
 import { parseComicBookInfoJson, parseComicInfoXml, type ParsedCbzMetadata } from './cbz-metadata';
+import { withMountedSevenZip } from './sevenzip-vfs';
 
 const MAX_COMIC_INFO_BYTES = 8 * 1024 * 1024;
 const MAX_COMIC_COVER_BYTES = 32 * 1024 * 1024;
@@ -151,71 +151,43 @@ export async function extractCbrMetadataAndCover(absolutePath: string, includeCo
 }
 
 /**
- * Extracts CB7 metadata and (optionally) cover in a single 7z pass instead of two separate runs.
+ * Extracts CB7 metadata and (optionally) cover in a single NODEFS-mounted 7z pass.
  */
 export async function extractCb7MetadataAndCover(absolutePath: string, includeCover = true): Promise<ComicMetadataAndCover> {
-  let sz: Awaited<ReturnType<typeof getSevenZip>> | null = null;
-  let archiveName = '';
-  let outDir = '';
-
   try {
-    sz = await getSevenZip();
-    const id = createSevenZipTempId(includeCover ? 'cb7-scan' : 'cb7-meta');
-    archiveName = `/${id}.7z`;
-    outDir = `/${id}-out`;
-
-    const buf = await readFile(absolutePath);
-    sz.FS.writeFile(archiveName, new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
-    sz.FS.mkdir(outDir);
-
-    if (includeCover) {
-      sz.callMain(['e', archiveName, `-o${outDir}`, '-y']);
-    } else {
-      sz.callMain(['e', archiveName, `-o${outDir}`, 'ComicInfo.xml', '-y']);
-    }
-
-    const entries = sz.FS.readdir(outDir).filter((f) => f !== '.' && f !== '..');
-    let metadata: ParsedCbzMetadata | null = null;
-    const xmlEntry = entries.find((f) => f.toLowerCase() === 'comicinfo.xml');
-    if (xmlEntry) {
-      const xmlBytes = sz.FS.readFile(`${outDir}/${xmlEntry}`);
-      if (xmlBytes.byteLength <= MAX_COMIC_INFO_BYTES) {
-        metadata = parseComicInfoXml(Buffer.from(xmlBytes));
+    return await withMountedSevenZip(absolutePath, includeCover ? 'scan' : 'meta', async ({ sz, archiveMountPath, outputMountPath, outputDir }) => {
+      if (includeCover) {
+        sz.callMain(['e', archiveMountPath, `-o${outputMountPath}`, '-y']);
+      } else {
+        sz.callMain(['e', archiveMountPath, `-o${outputMountPath}`, 'ComicInfo.xml', '-y']);
       }
-    }
 
-    let cover: Buffer | null = null;
-    if (includeCover) {
-      const images = entries.filter((f) => isArchiveImageFile(f) && !isHiddenArchivePath(f)).sort(compareArchiveEntryNames);
-      for (const file of images) {
-        const bytes = sz.FS.readFile(`${outDir}/${file}`);
-        if (bytes.byteLength <= MAX_COMIC_COVER_BYTES) {
-          cover = Buffer.from(bytes);
+      const entries = (await readdir(outputDir)).filter((f) => f !== '.' && f !== '..');
+      let metadata: ParsedCbzMetadata | null = null;
+      const xmlEntry = entries.find((f) => f.toLowerCase() === 'comicinfo.xml');
+      if (xmlEntry) {
+        const xmlPath = join(outputDir, xmlEntry);
+        const info = await lstat(xmlPath).catch(() => null);
+        if (info && info.isFile() && info.size <= MAX_COMIC_INFO_BYTES) {
+          metadata = parseComicInfoXml(await readFile(xmlPath));
+        }
+      }
+
+      let cover: Buffer | null = null;
+      if (includeCover) {
+        const images = entries.filter((f) => isArchiveImageFile(f) && !isHiddenArchivePath(f)).sort(compareArchiveEntryNames);
+        for (const file of images) {
+          const candidate = join(outputDir, file);
+          const info = await lstat(candidate).catch(() => null);
+          if (!info || !info.isFile() || info.size > MAX_COMIC_COVER_BYTES) continue;
+          cover = await readFile(candidate);
           break;
         }
       }
-    }
 
-    return { metadata, cover };
+      return { metadata, cover };
+    });
   } catch {
     return { metadata: null, cover: null };
-  } finally {
-    if (sz) {
-      try {
-        if (archiveName) sz.FS.unlink(archiveName);
-      } catch {
-        // ignore cleanup errors
-      }
-      try {
-        if (outDir) {
-          for (const f of sz.FS.readdir(outDir)) {
-            if (f !== '.' && f !== '..') sz.FS.unlink(`${outDir}/${f}`);
-          }
-          sz.FS.rmdir(outDir);
-        }
-      } catch {
-        // ignore cleanup errors
-      }
-    }
   }
 }
