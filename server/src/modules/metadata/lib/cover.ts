@@ -8,7 +8,7 @@ import { extractCbzCover } from './cover-cbz';
 import { extractEpubCover } from './cover-epub';
 import { extractFb2Cover } from './cover-fb2';
 import { extractMobiCover } from './mobi-parser';
-import { extractPdfCover } from './pdf-cover';
+import { extractPdfCover, type PdfCoverRenderer } from './pdf-cover';
 
 const THUMBNAIL_WIDTH = 400;
 const THUMBNAIL_HEIGHT = 600;
@@ -190,7 +190,7 @@ export async function normalizeProgressiveJpeg(bytes: Buffer): Promise<Buffer> {
  * Extract cover bytes from a book file based on its format.
  * Returns null if no cover can be extracted.
  */
-export async function extractCover(absolutePath: string, format: string): Promise<Buffer | null> {
+export async function extractCover(absolutePath: string, format: string, options?: { pdfCoverRenderer?: PdfCoverRenderer }): Promise<Buffer | null> {
   switch (format.toLowerCase()) {
     case 'epub':
       return extractEpubCover(absolutePath);
@@ -208,7 +208,9 @@ export async function extractCover(absolutePath: string, format: string): Promis
     case 'fb2':
       return extractFb2Cover(absolutePath);
     case 'pdf':
-      return extractPdfCover(absolutePath).catch(() => null);
+      return (
+        options?.pdfCoverRenderer ? extractPdfCover(absolutePath, { renderer: options.pdfCoverRenderer }) : extractPdfCover(absolutePath)
+      ).catch(() => null);
     default:
       return null;
   }

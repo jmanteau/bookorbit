@@ -165,6 +165,11 @@ const envSchema = z.object({
     .transform((val) => val.trim().toLowerCase())
     .pipe(z.enum(['builtin', 'ffprobe']))
     .optional(),
+  PDF_RENDERER: z
+    .string()
+    .transform((val) => val.trim().toLowerCase())
+    .pipe(z.enum(['poppler', 'mutool']))
+    .optional(),
 });
 
 export function validateEnv(config: Record<string, unknown>) {
