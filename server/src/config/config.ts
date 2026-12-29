@@ -80,6 +80,12 @@ export const readAloudConfig = registerAs('readAloud', () => {
   };
 });
 
+/** Scanner throughput and PDF ISBN scanning controls for high-latency NAS mounts. */
+export const scannerConfig = registerAs('scanner', () => ({
+  readConcurrency: Math.min(16, parsePositiveInteger(process.env.SCANNER_READ_CONCURRENCY, 4)),
+  pdfScanIsbn: parseBooleanFlag(process.env.PDF_SCAN_ISBN, true),
+}));
+
 /** External audio tools. The binaries are looked up on PATH unless an absolute path is given. */
 export const audioToolsConfig = registerAs('audioTools', () => ({
   ffmpegPath: process.env.FFMPEG_PATH?.trim() || 'ffmpeg',

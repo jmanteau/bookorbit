@@ -75,4 +75,36 @@ describe('extractPopplerPdfMetadata', () => {
       expect.objectContaining({ timeout: 30_000, killSignal: 'SIGKILL' }),
     );
   });
+
+  it('skips pdfinfo -meta when pdfinfo reports Metadata Stream: no', async () => {
+    runCommand.mockResolvedValueOnce({ stdout: 'Pages: 50\nMetadata Stream: no\nEncrypted: no\n', stderr: '' });
+
+    const result = await extractPopplerPdfMetadata('/books/comic.pdf');
+
+    expect(runCommand).toHaveBeenCalledTimes(1);
+    expect(runCommand).toHaveBeenNthCalledWith(
+      1,
+      'pdfinfo',
+      ['/books/comic.pdf'],
+      expect.objectContaining({ timeout: 30_000, killSignal: 'SIGKILL' }),
+    );
+    expect(result).toEqual(expect.objectContaining({ pageCount: 50, xmpXml: null }));
+  });
+
+  it('runs pdfinfo -meta when Metadata Stream is yes', async () => {
+    runCommand
+      .mockResolvedValueOnce({ stdout: 'Pages: 120\nMetadata Stream: yes\n', stderr: '' })
+      .mockResolvedValueOnce({ stdout: '<x:xmpmeta><rdf:RDF/></x:xmpmeta>', stderr: '' });
+
+    const result = await extractPopplerPdfMetadata('/books/xmp.pdf');
+
+    expect(runCommand).toHaveBeenCalledTimes(2);
+    expect(runCommand).toHaveBeenNthCalledWith(
+      2,
+      'pdfinfo',
+      ['-meta', '/books/xmp.pdf'],
+      expect.objectContaining({ timeout: 30_000, killSignal: 'SIGKILL' }),
+    );
+    expect(result).toEqual(expect.objectContaining({ pageCount: 120, xmpXml: '<x:xmpmeta><rdf:RDF/></x:xmpmeta>' }));
+  });
 });
