@@ -8,6 +8,7 @@ export const LIBRARY_ADDED_AT_SOURCES = ['imported', 'file_modified', 'file_crea
 export const DEFAULT_LIBRARY_ORGANIZATION_MODE: OrganizationMode = 'book_per_folder';
 export const DEFAULT_LIBRARY_ADDED_AT_SOURCE: AddedAtSource = 'imported';
 export const DEFAULT_LIBRARY_COVER_ASPECT_RATIO: CoverAspectRatio = '2/3';
+export const DEFAULT_LIBRARY_EXCLUDE_PATTERNS = ['@eaDir', '#recycle', 'Thumbs.db'] as const;
 
 export const LIBRARY_AUTO_SCAN_CRON_EXPRESSION_ERROR = 'autoScanCronExpression must be a valid 5-field cron expression';
 
