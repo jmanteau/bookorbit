@@ -1,5 +1,6 @@
 import { RegexMetadataService } from './regex/regex-metadata.service';
 import { Module } from '@nestjs/common';
+import { CommonModule } from '../../common/common.module';
 import { DjvuDocumentModule } from '../djvu/djvu-document.module';
 
 import { AudiobookChaptersModule } from '../audiobook-chapters/audiobook-chapters.module';
@@ -18,6 +19,7 @@ import { MetadataService } from './metadata.service';
 
 @Module({
   imports: [
+    CommonModule,
     AudiobookChaptersModule,
     BookMetadataLockModule,
     BookCoverStoreModule,
